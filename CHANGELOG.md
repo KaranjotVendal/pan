@@ -66,6 +66,9 @@ as it works.
 
 ### Changed
 
+- pan calls `herdrmap map` with `--no-extras` too, skipping herdrmap's plugin extras, which pan
+  does not read. A map read went from about 3 seconds to under 1. A herdrmap too old to know
+  the flag now fails as a usage error, so update herdrmap with pan.
 - pan reads its project map from herdrmap only (decisions/0004-project-routing.md). The new
   `data/adapters/herdrmap.py` (`HerdrmapProjectMapSource`) runs `herdrmap map --json --attention
   none` (20 second timeout, `HERDRMAP_MAP_TIMEOUT_SECONDS`), reads `version` 1 to 4 silently and a newer one

@@ -23,10 +23,11 @@ from pan.utils.logging import initialise_logger
 logger = initialise_logger(__name__)
 
 _HERDRMAP = "herdrmap"
-# Read-only. `--attention none` skips herdrmap's Inbox reads, which pan does not use and which
-# can take longer than the timeout on their own. Without `--all`, `other` is empty: pan counts
-# a terminal the map does not list as in no project, which is what `other` would say.
-_MAP_COMMAND: tuple[str, ...] = (_HERDRMAP, "map", "--json", "--attention", "none")
+# Read-only. `--attention none` skips herdrmap's Inbox reads and `--no-extras` its plugin extras;
+# pan reads neither, and together they take most of herdrmap's run time. Without `--all`, `other`
+# is empty: pan counts a terminal the map does not list as in no project, which is what `other`
+# would say.
+_MAP_COMMAND: tuple[str, ...] = (_HERDRMAP, "map", "--json", "--attention", "none", "--no-extras")
 # The `version` values pan knows: the keys it reads mean the same in all of them (version 4 only
 # changed badges inside `extras`). herdrmap is alpha and bumps the version often, so a newer
 # int is read anyway, with a warning; the map's own validation still refuses one whose keys

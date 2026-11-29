@@ -108,8 +108,8 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
 ### Project map (herdrmap)
 
 pan does not work out projects itself. Whenever it needs the map (`pan sessions`, `pan send
---project`, `pan handoff`, proposing a project) it runs `herdrmap map --json --attention none`
-(read-only, at most 20 seconds) and reads its output: each project's label, its orchestrator and
+--project`, `pan handoff`, proposing a project) it runs `herdrmap map --json --attention none
+--no-extras` (read-only, at most 20 seconds) and reads its output: each project's label, its orchestrator and
 streams, and every session's role, parent, branch and goal. pan knows `version` 1 to 4 and reads
 them silently. herdrmap is alpha and bumps the version often, so a newer version is read anyway,
 with one warning line ("newer than pan knows"); it fails like any other unreadable map only if
