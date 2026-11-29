@@ -3,7 +3,6 @@ from __future__ import annotations
 from functools import cached_property
 
 from pan.backend.confirmations import FilePendingConfirmations, confirmations_path
-from pan.backend.project_map_sources import build_project_map_source
 from pan.core.models import PanConfig
 from pan.core.seams import (
     Clock,
@@ -15,6 +14,7 @@ from pan.core.seams import (
     TerminalHost,
 )
 from pan.data.adapters.git_worktree import ShellGitWorktreeAdapter
+from pan.data.adapters.herdrmap import HerdrmapProjectMapSource
 from pan.data.adapters.plannotator_inbox import ShellPlannotatorInboxAdapter
 from pan.data.adapters.terminal_host import build_terminal_host
 from pan.data.drained import FileDrainedLog, drained_log_path
@@ -80,9 +80,9 @@ class Wiring:
 
     @cached_property
     def project_map_source(self) -> ProjectMapSource:
-        # The configured project map (config `project_map`); the built-in one reads branches
-        # through `git`.
-        return build_project_map_source(self.config.project_map, git=self.git)
+        # herdrmap's map (`herdrmap map --json`), the only source pan reads; see
+        # decisions/0004-project-routing.md. Only this module imports the adapter (ruff TID251).
+        return HerdrmapProjectMapSource()
 
     @cached_property
     def inbox_directory(self) -> InboxDirectory:

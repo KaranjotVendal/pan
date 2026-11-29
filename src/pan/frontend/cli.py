@@ -65,6 +65,7 @@ from pan.core.errors import (
     NotPanSessionError,
     PanError,
     PrivateMessageError,
+    ProjectMapUnavailableError,
     ServiceError,
     SessionBusyError,
     SlackPostError,
@@ -155,6 +156,7 @@ _EXIT_CODES: dict[type[PanError], int] = {
     NotAwaitingHandoffError: 37,
     HandoffTargetNotFoundError: 38,
     TargetInOtherProjectError: 39,
+    ProjectMapUnavailableError: 40,
 }
 
 
@@ -739,7 +741,9 @@ def send(
     sessions. --project instead hands the task to a project's orchestrator, with the same
     checks (the project's label, or its orchestrator's exact address or name, in the person's
     message; else exit 28): the thread waits for it to run pan handoff, and nothing it says
-    reaches the thread until then. A follow-up while it waits goes to it again."""
+    reaches the thread until then. A follow-up while it waits goes to it again. Exit 40: pan
+    cannot read the project map (herdrmap is unavailable, the error says why); nothing was sent,
+    and a session can still be named with --to."""
     if to is not None and project is not None:
         raise typer.BadParameter("pass at most one of --to or --project")
     wiring = load_wiring()
@@ -845,7 +849,8 @@ def handoff(
     a handoff. Exit 38: no live agent session has that exact address or terminal name. Exit 39:
     that session is in another project or in none. Exit 26 or 23: the session is busy or waiting
     on a prompt; pan replied and the thread keeps waiting. With --item, the name must be in the
-    message of the person who asked for the work, their newest in the thread (else exit 28)."""
+    message of the person who asked for the work, their newest in the thread (else exit 28).
+    Exit 40: pan cannot read the project map (herdrmap is unavailable); nothing was tied."""
     wiring = load_wiring()
     conversation = Conversation.slack(thread, channel)
     if item is not None:
@@ -911,7 +916,8 @@ def propose(
     --item must be --requester's newest message pan drained in this thread; otherwise nothing
     is asked, a one-line reply asks to send the request again, and it exits 28. A thread from X exits 35: X may only start new sessions.
     --project-candidate proposes projects instead of sessions (after pan send --project exited
-    28): "Send this to the <project> project? Reply yes."."""
+    28): "Send this to the <project> project? Reply yes.". Exit 40: only projects were proposed
+    and pan cannot read the project map (herdrmap is unavailable); nothing was asked."""
     if candidate and project_candidate:
         raise typer.BadParameter("pass --candidate or --project-candidate, not both")
     wiring = load_wiring()
@@ -953,7 +959,9 @@ def confirm(
     """Act on the requester's reply to the thread's open question from pan propose. --choice
     sends the stored task to the chosen session (busy and prompt refusals still apply) and ties
     the thread to it; it exits 34, with nothing sent or posted, until pan inbox drain has seen
-    the requester reply in the thread. --cancel drops the question and posts Not sent."""
+    the requester reply in the thread. --cancel drops the question and posts Not sent. Exit 40: the
+    choice is a project and pan cannot read the project map (herdrmap is unavailable); nothing
+    was sent, and the question and its answer stay open to confirm again later."""
     if cancel == (choice is not None):
         raise typer.BadParameter("pass exactly one of --choice or --cancel")
     normalized_choice = normalize_choice(choice) if choice is not None else None

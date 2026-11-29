@@ -2,14 +2,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from pan.backend.delivery import is_live_agent_session
+from pan.backend.delivery import is_agent_session
+from pan.core.errors import ProjectMapUnavailableError
 from pan.core.models import (
     MappedProject,
     MappedSession,
     ProjectMap,
     SessionRole,
     Terminal,
+    TerminalState,
 )
+
+
+def _is_live_agent_session(terminal: Terminal) -> bool:
+    return terminal.state is TerminalState.LIVE and is_agent_session(
+        terminal.agent, terminal.agent_status
+    )
 
 
 def _mapped(
@@ -80,12 +88,12 @@ class FakeProjectMapSource:
             standalone=[
                 self._session(terminal, SessionRole.STANDALONE, None)
                 for terminal in unplaced
-                if is_live_agent_session(terminal)
+                if _is_live_agent_session(terminal)
             ],
             other=[
                 self._session(terminal, SessionRole.STANDALONE, None)
                 for terminal in unplaced
-                if not is_live_agent_session(terminal)
+                if not _is_live_agent_session(terminal)
             ],
         )
 
@@ -97,3 +105,14 @@ class FakeProjectMapSource:
             branch=self.branches.get(terminal.address),
             goal=self.goals.get(terminal.address),
         )
+
+
+@dataclass
+class UnavailableProjectMapSource:
+    # A ProjectMapSource that cannot read its map, as when herdrmap is missing or fails.
+    reason: str = "herdrmap is not installed"
+    listings: list[list[Terminal]] = field(default_factory=list)
+
+    def project_map(self, terminals: list[Terminal]) -> ProjectMap:
+        self.listings.append(terminals)
+        raise ProjectMapUnavailableError(self.reason)

@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from pan.core.errors import ConfigMissingError
-from pan.core.models import PanConfig, ProjectMapKind, TerminalHostKind
+from pan.core.models import PanConfig, TerminalHostKind
 from pan.utils.logging import initialise_logger
 
 logger = initialise_logger(__name__)
@@ -86,18 +86,14 @@ SLACK_READ_THREAD_TOOL_NAME = "mcp__plugin_slack_slack__slack_read_thread"
 SESSION_LAST_ASK_MAX_LENGTH = 80
 # `pan sessions --show` sends the requester at most this many sessions, in the order given.
 SESSIONS_SLACK_MAX_COUNT = 5
-# `pan sessions` shows a stream's goal, from its workset file, cut to this length.
-WORKSET_GOAL_MAX_LENGTH = 120
-# A stream's workset file, relative to the folder holding the project's docs; `{stream}` is
-# the stream's terminal name without STREAM_NAME_PREFIX.
-WORKSET_RELATIVE_PATH = "docs/streams/{stream}/workset.md"
-STREAM_NAME_PREFIX = "stream-"
 # Coding agents hc names as a terminal's program, recognised as agent sessions even before
 # they report a status (backend.delivery.is_agent_session).
 KNOWN_AGENT_NAMES: frozenset[str] = CLAUDE_AGENT_NAMES | {"pi"}
-# `pan sessions` reads each agent session's branch with one git call, given up after this
-# long (a hung network filesystem must not hang the listing).
-GIT_BRANCH_READ_TIMEOUT_SECONDS = 3.0
+# pan reads its project map with `herdrmap map --json` (data.adapters.herdrmap), given up after
+# this long so routing and `pan sessions` never hang on it; a map that does not come in time
+# counts as no projects. A run over many terminals takes several seconds (about 7 to 10 with
+# `--attention none` on a busy machine), so this leaves room.
+HERDRMAP_MAP_TIMEOUT_SECONDS = 20.0
 
 # The Claude Code tool name of the Plannotator Inbox tool, matched by the worker's
 # PostToolUse inbox-link hook.
@@ -200,8 +196,9 @@ Untagged replies count only in a thread pan is working in.
 
 
 # Config keys pan once had and no longer reads. A config holding them still loads; load_config
-# names them in a warning.
-REMOVED_TOP_LEVEL_CONFIG_KEYS: tuple[str, ...] = ("defaults", "gated_ops")
+# names them in a warning. `project_map` picked pan's built-in map or another source; pan now
+# always reads herdrmap's (decisions/0004-project-routing.md).
+REMOVED_TOP_LEVEL_CONFIG_KEYS: tuple[str, ...] = ("defaults", "gated_ops", "project_map")
 REMOVED_USER_POLICY_KEYS: tuple[str, ...] = ("autonomy", "repos")
 
 
@@ -233,12 +230,10 @@ def _reject_herdr_era_orchestrator(raw_config: dict, config_path: Path) -> None:
 
 
 # Config keys that pick one implementation of a seam, with the names each accepts. A key left
-# out takes PanConfig's default (`terminal_host` "hc", `project_map` "builtin"). Adding a choice
-# is a new member of its enum plus its builder's registry entry (data.adapters.terminal_host,
-# backend.project_map_sources).
+# out takes PanConfig's default (`terminal_host` "hc"). Adding a choice is a new member of its
+# enum plus its builder's registry entry (data.adapters.terminal_host).
 SEAM_CHOICE_CONFIG_KEYS: dict[str, type[StrEnum]] = {
     "terminal_host": TerminalHostKind,
-    "project_map": ProjectMapKind,
 }
 
 
@@ -257,7 +252,9 @@ def _reject_unknown_seam_choices(raw_config: dict, config_path: Path) -> None:
 
 def _warn_about_removed_keys(raw_config: dict, config_path: Path) -> None:
     # Keys pan no longer reads. Named (never their values) so a person who set gated_ops or
-    # autonomy learns they enforced nothing, and can delete them.
+    # autonomy learns they enforced nothing, or who set project_map that pan always reads
+    # herdrmap now, and can delete them. PanConfig ignores keys it does not know, so the config
+    # still loads.
     removed_keys = [key for key in REMOVED_TOP_LEVEL_CONFIG_KEYS if key in raw_config]
     paths = raw_config.get("paths")
     if isinstance(paths, dict) and "logs" in paths:
@@ -272,7 +269,8 @@ def _warn_about_removed_keys(raw_config: dict, config_path: Path) -> None:
     if removed_keys:
         logger.warning(
             f"config keys {', '.join(removed_keys)} are no longer used and are ignored (gated_ops "
-            f"and autonomy never enforced anything); they can be deleted: {config_path}"
+            f"and autonomy never enforced anything; the project map always comes from herdrmap); "
+            f"they can be deleted: {config_path}"
         )
 
 

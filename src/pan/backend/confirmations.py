@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from pan.backend.directive import is_decline, picks_number, says_yes
 from pan.backend.project_routing import ThreadLinkLookup, hand_to_project
 from pan.backend.session_control import send_to_session
+from pan.backend.sessions import project_map_or_empty
 from pan.core.errors import (
     NoExactMatchError,
     SessionBusyError,
@@ -253,6 +254,16 @@ def _valid_candidates(
     return candidates[:CONFIRMATION_MAX_CANDIDATES]
 
 
+def _project_map_for_proposal(
+    project_map_source: ProjectMapSource,
+    terminals: list[Terminal],
+    candidate_addresses: Sequence[str],
+) -> ProjectMap:
+    if not candidate_addresses:
+        return project_map_source.project_map(terminals)
+    return project_map_or_empty(project_map_source, terminals)
+
+
 def propose_sessions(
     *,
     conversation: Conversation,
@@ -274,8 +285,15 @@ def propose_sessions(
     # here. Only live terminals count; with none, pan says no session matches, stores nothing
     # and clears any earlier question in the thread.
     terminals = _live_terminals(terminal_host)
-    # The map is read only for proposed projects.
-    project_map = project_map_source.project_map(terminals) if project_addresses else None
+    # The map is read only for proposed projects. When it cannot be read there are no projects:
+    # with only projects proposed, ProjectMapUnavailableError goes up (exit 40) and nothing is
+    # asked or cleared; with sessions proposed too, the projects are dropped and only the
+    # sessions are asked about.
+    project_map = (
+        _project_map_for_proposal(project_map_source, terminals, candidate_addresses)
+        if project_addresses
+        else None
+    )
     candidates = _valid_candidates(candidate_addresses, project_addresses, terminals, project_map)
     if not candidates:
         confirmations.clear(conversation)
@@ -344,7 +362,9 @@ def confirm_session(
     # to several, a number out of range) asks again. A busy session or one waiting on a prompt is refused as usual, but
     # the question stays open and the reply says to answer again later. A chosen session no
     # longer running clears the question, gets a reply and TargetNotFoundError. An expired
-    # question is cleared with a reply; with no question at all nothing is posted.
+    # question is cleared with a reply; with no question at all nothing is posted. A chosen
+    # project while the project map cannot be read raises ProjectMapUnavailableError (exit 40)
+    # and leaves the question and its answer as they are, so it can be confirmed again later.
     stored = confirmations.get(conversation)
     if stored is None:
         logger.info(f"confirm with no open question conversation={conversation.key}")

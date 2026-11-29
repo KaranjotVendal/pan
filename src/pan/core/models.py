@@ -136,13 +136,6 @@ class TerminalHostKind(StrEnum):
     HC = "hc"
 
 
-class ProjectMapKind(StrEnum):
-    # Where pan gets its project map, through the ProjectMapSource seam (config key
-    # `project_map`; backend.project_map_sources.PROJECT_MAP_SOURCES builds each). "builtin" is
-    # pan's own map (backend.project_map); herdrmap is meant to plug in here later.
-    BUILTIN = "builtin"
-
-
 class InboxItem(BaseModel, frozen=True):
     id: str
     # Who sent the message: a Slack user id.
@@ -316,18 +309,18 @@ class Terminal(BaseModel, frozen=True):
 
 
 # The project map: which sessions form a project (an orchestrator and the streams it started)
-# and which stand alone. The models and their field names follow herdrmap's JSON
-# (`herdrmap map --json`, version 1), so a herdrmap-backed ProjectMapSource can fill them from
-# that output unchanged. herdrmap keys pan does not carry yet: `place` (pan keeps the Herdr
-# label as Terminal.where), `machine` (pan reads it from the address), `inbox_thread`,
-# `inbox_folder` and `extras`. Where pan's own names differ (Terminal.agent_status is a
+# and which stand alone. pan reads it from herdrmap (`herdrmap map --json`, versions 1 to 4,
+# data.adapters.herdrmap), and the models and their field names follow that JSON. herdrmap keys
+# pan does not carry: `place` (pan keeps the Herdr label as Terminal.where), `machine` (pan reads
+# it from the address), `inbox_thread`, `inbox_folder`, `attention`, `needs_you`, `view_of`,
+# `folder_problem` and `extras`. Where pan's own names differ (Terminal.agent_status is a
 # session's `status`; SessionSummary.project and .project_root are its project's `label` and
 # `root`), decisions/0004-project-routing.md lists the mapping.
 class MappedSession(BaseModel, frozen=True):
     # One terminal in the map. `parent` is its live parent's address (None without one);
     # `depth` is 0 for an orchestrator, a standalone session and any other terminal, 1 for an
     # orchestrator's streams, 2 for their own streams, and so on. `branch` is the git branch in
-    # its folder (live local agent sessions only) and `goal` a stream's workset goal.
+    # its folder and `goal` a stream's workset goal, both as herdrmap reads them.
     address: str
     name: str | None = None
     cwd: Path
@@ -474,11 +467,10 @@ class SessionSummary(BaseModel, frozen=True):
     role: SessionRole
     project: str | None = None
     project_root: str | None = None
-    # The branch checked out in the session's folder; None outside a git repository, on a
-    # detached HEAD, or on another machine.
+    # The branch checked out in the session's folder, as herdrmap reports it (its `branch`);
+    # None when herdrmap gives none or pan could not read the map.
     branch: str | None = None
-    # The goal line of the stream's workset file (docs/streams/<stream>/workset.md), when one
-    # exists (herdrmap's `goal`).
+    # A stream's goal from its workset file, as herdrmap reports it (its `goal`).
     goal: str | None = None
 
 
@@ -537,9 +529,6 @@ class PanPaths(BaseModel, frozen=True):
 class PanConfig(BaseModel, frozen=True):
     slack: SlackConfig = Field(default_factory=SlackConfig)
     terminal_host: TerminalHostKind = TerminalHostKind.HC
-    # Where the project map comes from; validated in utils.config, built in
-    # backend.project_map_sources.
-    project_map: ProjectMapKind = ProjectMapKind.BUILTIN
     orchestrator: OrchestratorConfig
     users: dict[str, UserPolicy] = Field(default_factory=dict)
     paths: PanPaths

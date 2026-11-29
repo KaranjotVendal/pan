@@ -1,6 +1,6 @@
 # 0004: Hand project tasks to the project's orchestrator, and read the project map through a seam
 
-Status: accepted
+Status: accepted (updated 2026-11-29: pan reads herdrmap and the built-in map is removed; see the update below)
 
 ## Context
 
@@ -64,22 +64,15 @@ able to switch to it without touching routing or rendering.
   caller passes the listing it works from, because it still needs that listing for turns,
   statuses and delivery; a source that reads the host itself may ignore it.
 - `core.models.ProjectMap`, `MappedProject` and `MappedSession` follow herdrmap's JSON
-  (`herdrmap map --json`, version 1): `projects` (`label`, `root`, `sessions` with the
+  (`herdrmap map --json`, versions 1 to 4): `projects` (`label`, `root`, `sessions` with the
   orchestrator first and each stream right after its parent), `standalone` and `other`.
 - Routing (`backend/project_routing.py`, `backend/confirmations.py`), `collect_sessions` (and
   through it the Slack sessions list, which renders `SessionSummary`) get the map only through
   the seam. `frontend/wiring.py` builds the source once (`Wiring.project_map_source`) and the CLI
   injects it, as it does the terminal host and the git reader.
-- Config `project_map` (`ProjectMapKind`, default `builtin`) picks the source in one registry,
-  `backend/project_map_sources.PROJECT_MAP_SOURCES` (name to factory, like herdrmap's
-  `HOSTS` / `DEFAULT_HOST`). `utils/config.py` rejects an unknown value when the config loads.
-- `backend/project_map.py` is the built-in source, `BuiltinProjectMapSource`. It now also reads
-  each session's branch and a stream's workset goal, which `collect_sessions` used to read, so
-  the built-in source fills the same fields herdrmap does. ruff bans importing
-  `pan.backend.project_map` (`TID251`) everywhere except the registry and
-  `tests/unit/test_project_map.py`. The agent-session checks it shares with the Slack list
-  (`is_agent_session`, `is_live_agent_session`) moved to `backend/delivery.py`, so they outlive
-  the built-in map.
+- The source is herdrmap (`data/adapters/herdrmap.py`, see the update below). Until then it was
+  pan's own built-in map (`backend/project_map.py`), picked through a config key
+  (`project_map`) and a registry (`backend/project_map_sources.py`); all three are gone.
 
 ### Field mapping to herdrmap's JSON
 
@@ -94,26 +87,67 @@ mapping:
 | project `root` | `SessionSummary.project_root`, `ProjectHandoff.project_root` |
 | session `place` (`space`, `tab`) | `Terminal.where` ("space / tab"); not on `MappedSession` |
 | session `machine` | the address prefix (`machine/t7`); not on `MappedSession` |
-| `inbox_thread`, `inbox_folder`, `extras` | not carried yet |
+| `inbox_thread`, `inbox_folder`, `attention`, `needs_you`, `view_of`, `folder_problem`, `extras` | not carried |
+| session `role` `view` (a view tab, version 3) | not read: view tabs are only in `other`, which herdrmap fills only with `--all`, and pan does not pass it, so a view tab is not in pan's map (in no project) |
+| any other `role` pan has no member for | read from the session's place (see the update below) |
+| an unknown `status` | `AgentStatus.UNKNOWN` |
 | `cwd` (a string) | `MappedSession.cwd` (a `Path`) |
 
 `SessionSummary.project` and `.project_root` now mean what herdrmap's `show --json` means by a
 session's `project`: null for a session in no project (before this, a standalone session was its
 own one-session project).
 
-## Adding a project map source (herdrmap later)
+## Update 2026-11-29: pan reads herdrmap, and the built-in map is removed
 
-1. Add `src/pan/data/adapters/herdrmap.py` with a class whose `project_map(terminals)` runs
-   `herdrmap map --json --all` (read-only), checks `"version": 1`, and validates the output into
-   `ProjectMap` (the keys pan does not carry are ignored). It shells `herdrmap`, so it lives with
-   the other adapters, and no herdrmap type leaves it. A failure raises a `PanError` subclass.
-2. Add `HERDRMAP = "herdrmap"` to `ProjectMapKind` and one entry to `PROJECT_MAP_SOURCES`
-   (its factory ignores the git reader).
-3. Set `"project_map": "herdrmap"` in `~/.config/pan/config.json`.
-4. Compare: run both sources over the same `hc ls --json` listing (or `pan sessions --json` with
-   each config value) and diff the maps until they agree.
-5. Then delete `backend/project_map.py`, its registry entry, `ProjectMapKind.BUILTIN`, the ruff
-   ban and `tests/unit/test_project_map.py`, and make `herdrmap` the default.
+herdrmap is finished enough to own the map, and the person chose to switch fully rather than
+keep both sources side by side. The steps this record planned ran as follows:
+
+1. `src/pan/data/adapters/herdrmap.py` (`HerdrmapProjectMapSource`) runs `herdrmap map --json
+   --attention none` (read-only; `--attention none` skips herdrmap's Inbox reads, which pan does
+   not use and which alone add seconds), with a 20 second timeout
+   (`HERDRMAP_MAP_TIMEOUT_SECONDS`): a run over many terminals measured 6 to 10 seconds even
+   with `--attention none`, and herdrmap has no other flag that skips work pan does not use (its
+   folder checks and plugin extras are only switched off in herdrmap's own config file, which
+   pan does not touch). It knows `version` 1 to 4, since the keys pan reads mean the same in
+   all of them (version 4 only changed badges inside `extras`), and reads them silently. A newer
+   int is read anyway with one WARNING ("newer than pan knows (4); reading it anyway"):
+   herdrmap is alpha and bumps the version for changes pan does not read, and a live test went
+   to "no projects" when it moved to 4. The map's validation still refuses one whose keys pan
+   needs are missing or invalid. A version below 1, a bool or a non-int is refused. It validates the output into `ProjectMap` through private
+   models, so no herdrmap type leaves the adapter. `--all` is not passed: `other` is then empty,
+   and a terminal the map does not list already counts as in no project. pan trusts herdrmap's
+   roles and sessions: herdrmap names the agent from the program running in each terminal's
+   foreground, which is more accurate than hc's agent field.
+2. `project_map(terminals)` keeps its signature and the adapter ignores `terminals`. Removing the
+   argument would mean rewriting the test fake (which builds its map from the listing it is
+   given) and every caller, for no gain; a future source may still want the listing.
+3. Failure degrades, never crashes. Every failure (not installed, a timeout, a non-zero exit with
+   herdrmap's own message, output that is not JSON, an unsupported version, a map missing the
+   keys pan reads) raises `HerdrmapError`, a subclass of `core.errors.ProjectMapUnavailableError`,
+   and is logged once at WARNING. Where pan can do without projects it does: `collect_sessions`
+   treats the map as empty (`backend/sessions.project_map_or_empty`), so every session is
+   standalone, and `propose_sessions` with sessions proposed next to projects drops the projects.
+   Exact session sends and new sessions never read the map. Where the person asked for a project
+   the error goes through and the CLI exits 40, with nothing sent, asked or tied:
+   `hand_to_project`, `handoff_thread`, `propose_sessions` with only projects proposed, and
+   `confirm_session` with a project chosen (its question and answer stay open, to confirm again
+   once herdrmap works). A role pan has no member for is read from the session's place: in a
+   project, a stream when it has a parent, the orchestrator when it is the project's root,
+   otherwise standalone.
+4. Deleted: `backend/project_map.py`, `backend/project_map_sources.py`, `ProjectMapKind`,
+   `PanConfig.project_map`, `tests/unit/test_project_map.py`, and the helpers only the built-in
+   map used (`data/workset.py`, `GitWorktreeAdapter.current_branch`,
+   `delivery.is_live_agent_session`, the workset and branch-timeout constants).
+   `delivery.is_agent_session` stays: the Slack sessions list uses it.
+5. Config `project_map` is no longer read. A config that still has it loads (PanConfig ignores
+   keys it does not know) with one warning naming the key, through
+   `REMOVED_TOP_LEVEL_CONFIG_KEYS`, whatever its value.
+6. `frontend/wiring.py` builds the adapter directly. ruff bans importing
+   `pan.data.adapters.herdrmap` (`TID251`) everywhere but `frontend/wiring.py` and the adapter's
+   tests, so the rest of pan still reads the map only through the seam.
+
+pan now depends on herdrmap: it is a requirement in the README, installed with `uv tool install
+git+https://github.com/KaranjotVendal/herdrmap`.
 
 ## Options considered
 
@@ -124,7 +158,7 @@ own one-session project).
 - Hand to the orchestrator with an awaiting-handoff tie and a one-time nudge (option A). Chosen.
 - Call herdrmap now. It is unfinished; rejected until it is. Keep pan's map but behind a seam
   whose models already match herdrmap's JSON, so switching is one adapter and one config value.
-  Chosen.
+  Chosen at the time; the update above made the switch and removed pan's map.
 
 ## Consequences
 
@@ -134,4 +168,6 @@ own one-session project).
   `propose_sessions`, `confirm_session`) and `collect_sessions` take a `project_map_source`; a
   follow-up to a waiting thread finds its orchestrator by address or name and needs no map.
 - The built-in map reads git branches whenever routing needs the map (one cheap read per
-  distinct folder), not only for `pan sessions`.
+  distinct folder), not only for `pan sessions`. (Since the update above, herdrmap reads them.)
+- Since the update above, a command that needs the map runs herdrmap once (up to 20 seconds), and
+  `pan send --project` / `pan handoff` exit 40 while herdrmap is unavailable.

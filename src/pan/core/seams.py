@@ -182,13 +182,13 @@ class TerminalHost(Protocol):
 
 
 class ProjectMapSource(Protocol):
-    # Where pan gets its project map (config key `project_map`, see ProjectMapKind):
-    # backend.project_map.BuiltinProjectMapSource today. Routing, `pan sessions` and the Slack
-    # sessions list read the map only through this seam. `terminals` is the listing the
-    # caller works from (it still needs it for turns, statuses and delivery); a source that
-    # reads the host itself, such as one running herdrmap, may ignore it. The caller looks each
-    # terminal up by address, and one the map does not list counts as in no project. Read-only:
-    # a source never starts, sends to or changes a terminal.
+    # Where pan gets its project map: data.adapters.herdrmap.HerdrmapProjectMapSource, built
+    # once in frontend.wiring. Routing, `pan sessions` and the Slack sessions list read the map
+    # only through this seam. `terminals` is the listing the caller works from (it still needs
+    # it for turns, statuses and delivery); a source that reads the host itself, as the
+    # herdrmap one does, may ignore it. The caller looks each terminal up by address, and one
+    # the map does not list counts as in no project. Raises ProjectMapUnavailableError when the
+    # map cannot be read. Read-only: a source never starts, sends to or changes a terminal.
     def project_map(self, terminals: list[Terminal]) -> ProjectMap: ...
 
 
@@ -238,10 +238,6 @@ class GitWorktreeAdapter(Protocol):
 
     # Read-only: changes nothing in the worktree or its repository.
     def worktree_status(self, path: Path) -> WorktreeStatus: ...
-
-    # Read-only and cheap (one git call). The branch checked out in `path`; None when `path` is
-    # not in a git repository (or does not exist) or its HEAD is detached. Never raises.
-    def current_branch(self, path: Path) -> str | None: ...
 
     # Read-only. None when the repository has no such local branch.
     def branch_status(self, repo: Path, branch: str) -> BranchStatus | None: ...
