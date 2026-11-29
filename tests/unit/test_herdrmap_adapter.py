@@ -135,7 +135,14 @@ def test_a_version_3_map_becomes_pans_project_map(monkeypatch: pytest.MonkeyPatc
     # A status pan has no member for absorbs to UNKNOWN rather than failing the map.
     assert (remote.address, remote.status) == ("build-box/t2", AgentStatus.UNKNOWN)
     assert project_map.other == []
-    assert calls[0]["command"] == ["herdrmap", "map", "--json", "--attention", "none"]
+    assert calls[0]["command"] == [
+        "herdrmap",
+        "map",
+        "--json",
+        "--attention",
+        "none",
+        "--no-extras",
+    ]
     # A run over many terminals takes several seconds; 5 timed out on every live run.
     assert calls[0]["timeout"] == 20.0
 

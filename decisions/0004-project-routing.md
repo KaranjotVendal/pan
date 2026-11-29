@@ -103,12 +103,12 @@ herdrmap is finished enough to own the map, and the person chose to switch fully
 keep both sources side by side. The steps this record planned ran as follows:
 
 1. `src/pan/data/adapters/herdrmap.py` (`HerdrmapProjectMapSource`) runs `herdrmap map --json
-   --attention none` (read-only; `--attention none` skips herdrmap's Inbox reads, which pan does
-   not use and which alone add seconds), with a 20 second timeout
-   (`HERDRMAP_MAP_TIMEOUT_SECONDS`): a run over many terminals measured 6 to 10 seconds even
-   with `--attention none`, and herdrmap has no other flag that skips work pan does not use (its
-   folder checks and plugin extras are only switched off in herdrmap's own config file, which
-   pan does not touch). It knows `version` 1 to 4, since the keys pan reads mean the same in
+   --attention none --no-extras` (read-only; `--attention none` skips herdrmap's Inbox reads and
+   `--no-extras` its plugin extras, neither of which pan reads), with a 20 second timeout
+   (`HERDRMAP_MAP_TIMEOUT_SECONDS`). Before herdrmap had `--no-extras`, a run over many
+   terminals measured 6 to 10 seconds; with it, a run measured under 1 second. A herdrmap too
+   old to know `--no-extras` fails as a usage error, so the map is unavailable until herdrmap is
+   updated. It knows `version` 1 to 4, since the keys pan reads mean the same in
    all of them (version 4 only changed badges inside `extras`), and reads them silently. A newer
    int is read anyway with one WARNING ("newer than pan knows (4); reading it anyway"):
    herdrmap is alpha and bumps the version for changes pan does not read, and a live test went
