@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from pan.core.errors import PrivateMessageError, SlackPostError
+from pan.core.errors import PrivateMessageError, ProjectMapUnavailableError, SlackPostError
 from pan.core.events import SessionsListed
 from pan.core.models import (
     AgentStatus,
     Conversation,
     MappedProject,
     MappedSession,
+    ProjectMap,
     SessionRole,
     SessionSummary,
     Terminal,
@@ -211,6 +212,19 @@ def _summary(
     )
 
 
+def project_map_or_empty(
+    project_map_source: ProjectMapSource, terminals: list[Terminal]
+) -> ProjectMap:
+    # The project map, or an empty one when it cannot be read (herdrmap is unavailable): every
+    # session then counts as standalone, in no project. For the commands that still work without
+    # projects (`pan sessions`, proposing sessions); the source has already logged why.
+    try:
+        return project_map_source.project_map(terminals)
+    except ProjectMapUnavailableError:
+        logger.info("project map unavailable; every session counts as standalone")
+        return ProjectMap()
+
+
 def collect_sessions(
     terminal_host: TerminalHost,
     thread_map: ThreadMap,
@@ -222,10 +236,11 @@ def collect_sessions(
     # only from the thread map, never from host labels, so a host without labels works. The
     # thread map is read, never rewritten (INV-7); drift is reported, not healed. Each session
     # also gets its place in the project map (its parent, role, project, branch and goal); a
-    # terminal the map does not list is standalone, in no project.
+    # terminal the map does not list is standalone, in no project, and so is every terminal
+    # when the map cannot be read (the sessions are still listed).
     records = thread_map.records()
     terminals = terminal_host.list_terminals()
-    project_map = project_map_source.project_map(terminals)
+    project_map = project_map_or_empty(project_map_source, terminals)
     summaries = [
         _summary(
             terminal,

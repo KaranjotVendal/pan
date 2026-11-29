@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 from git_worktree_fakes import FakeGitWorktree
 from inbox_fakes import FakeInboxDirectory
+from project_map_fakes import FakeProjectMapSource, UnavailableProjectMapSource
 from pydantic import SecretStr
 from service_manager_fakes import FakeServiceManager
 from slack_fakes import RecordingSlack
@@ -63,7 +65,6 @@ from pan.core.models import (
     PanConfig,
     PendingConfirmation,
     ProjectHandoff,
-    ProjectMapKind,
     ReplyMode,
     RequestOrigin,
     SessionRole,
@@ -535,7 +536,16 @@ def _use_terminal_host(
 def _use_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> PanConfig:
     config = _make_config(tmp_path)
     monkeypatch.setattr(wiring, "load_config", lambda: config)
+    # No test runs the real herdrmap: by default the map has no projects.
+    _use_project_map(monkeypatch, FakeProjectMapSource())
     return config
+
+
+def _use_project_map(
+    monkeypatch: pytest.MonkeyPatch,
+    project_map_source: FakeProjectMapSource | UnavailableProjectMapSource,
+) -> None:
+    monkeypatch.setattr(wiring, "HerdrmapProjectMapSource", lambda: project_map_source)
 
 
 @pytest.mark.parametrize(
@@ -2220,8 +2230,11 @@ def test_service_install_failure_maps_to_service_exit_code(
 
 
 def _use_project_host(monkeypatch: pytest.MonkeyPatch) -> FakeTerminalHost:
-    # The configured (built-in) project map over _project_host, reading branches from a fake.
-    monkeypatch.setattr(wiring, "ShellGitWorktreeAdapter", FakeGitWorktree)
+    # _project_host, with a project map that groups it into its two projects.
+    _use_project_map(
+        monkeypatch,
+        FakeProjectMapSource(projects=[("atlas", ["t40", "t41"]), ("borealis", ["t50", "t51"])]),
+    )
     return _use_terminal_host(monkeypatch, _project_host())
 
 
@@ -2347,22 +2360,97 @@ def test_project_options_do_not_mix_with_session_options(
     assert terminal_host.sent == []
 
 
-def test_the_default_config_reads_the_built_in_project_map(
+def test_wiring_reads_the_project_map_from_herdrmap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+    herdrmap_output = {
+        "version": 3,
+        "projects": [
+            {
+                "label": "atlas",
+                "root": "t40",
+                "sessions": [
+                    {
+                        "address": "t40",
+                        "cwd": "/tmp/a",
+                        "status": "idle",
+                        "state": "live",
+                        "role": "orchestrator",
+                        "branch": "main",
+                    }
+                ],
+            }
+        ],
+        "standalone": [],
+        "other": [],
+    }
+
+    def fake_run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, json.dumps(herdrmap_output), "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    project_map = wiring.Wiring(_make_config(tmp_path)).project_map_source.project_map([])
+
+    assert commands[0][:3] == ["herdrmap", "map", "--json"]
+    assert [(project.label, project.root) for project in project_map.projects] == [("atlas", "t40")]
+    assert project_map.projects[0].sessions[0].branch == "main"
+
+
+def test_send_to_project_without_herdrmap_exits_40_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    _drained(config, "<@U000BOT> atlas: fix the login page")
+    terminal_host = _use_terminal_host(monkeypatch, _project_host())
+    _use_project_map(monkeypatch, UnavailableProjectMapSource("herdrmap is not installed"))
+    slack = _use_slack(monkeypatch)
+
+    assert _main_exit_code(monkeypatch, _SEND_TO_PROJECT) == 40
+
+    assert terminal_host.sent == []
+    assert slack.status_posts == []
+    assert (
+        FileThreadMap(config.paths.threads, SystemClock()).get(Conversation.slack(_GATE_THREAD))
+        is None
+    )
+    assert "herdrmap is not installed" in capsys.readouterr().err
+
+
+def test_handoff_without_herdrmap_exits_40_and_keeps_the_thread_waiting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config = _use_config(monkeypatch, tmp_path)
-    git = FakeGitWorktree(current_branches={Path("/tmp/a"): "main"})
-    monkeypatch.setattr(wiring, "ShellGitWorktreeAdapter", lambda: git)
-    terminals = _project_host().list_terminals()
+    _hand_gate_thread_to_atlas(config)
+    terminal_host = _use_terminal_host(monkeypatch, _project_host())
+    _use_project_map(monkeypatch, UnavailableProjectMapSource())
+    _use_slack(monkeypatch)
 
-    project_map = wiring.load_wiring().project_map_source.project_map(terminals)
+    assert _main_exit_code(monkeypatch, [*_HANDOFF, "stream-login"]) == 40
 
-    assert config.project_map is ProjectMapKind.BUILTIN
-    assert [(project.label, project.root) for project in project_map.projects] == [
-        ("atlas", "t40"),
-        ("borealis", "t50"),
-    ]
-    assert project_map.projects[0].sessions[0].branch == "main"
+    assert terminal_host.sent == []
+    record = FileThreadMap(config.paths.threads, SystemClock()).get(
+        Conversation.slack(_GATE_THREAD)
+    )
+    assert record is not None
+    assert record.awaiting_handoff
+
+
+def test_sessions_without_herdrmap_lists_every_session_standalone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_config(monkeypatch, tmp_path)
+    _use_terminal_host(monkeypatch, _project_host())
+    _use_project_map(monkeypatch, UnavailableProjectMapSource())
+
+    result = runner.invoke(cli.app, ["sessions", "--json"])
+
+    assert result.exit_code == 0
+    listed = json.loads(result.stdout)
+    assert [session["address"] for session in listed] == ["t40", "t41", "t50", "t51"]
+    assert {(session["role"], session["project"]) for session in listed} == {("standalone", None)}
 
 
 @pytest.mark.parametrize(

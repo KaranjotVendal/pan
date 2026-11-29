@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pan.core.errors import ConfigMissingError
-from pan.core.models import ProjectMapKind, TerminalHostKind
+from pan.core.models import TerminalHostKind
 from pan.utils.config import load_config
 
 
@@ -97,10 +97,8 @@ def test_herdr_era_pane_id_names_its_replacement(tmp_path: Path) -> None:
     [
         ({}, "terminal_host", TerminalHostKind.HC),
         ({"terminal_host": "hc"}, "terminal_host", TerminalHostKind.HC),
-        ({}, "project_map", ProjectMapKind.BUILTIN),
-        ({"project_map": "builtin"}, "project_map", ProjectMapKind.BUILTIN),
     ],
-    ids=["host-omitted", "host-explicit", "map-omitted", "map-explicit"],
+    ids=["host-omitted", "host-explicit"],
 )
 def test_seam_choices_take_their_defaults(
     tmp_path: Path, seam_entry: dict, key: str, expected: StrEnum
@@ -112,7 +110,7 @@ def test_seam_choices_take_their_defaults(
     assert getattr(config, key) is expected
 
 
-@pytest.mark.parametrize("key", ["terminal_host", "project_map"])
+@pytest.mark.parametrize("key", ["terminal_host"])
 @pytest.mark.parametrize("unknown_choice", ["rex", "HC", "", 42, None])
 def test_an_unknown_seam_choice_is_a_clear_config_error(
     tmp_path: Path, key: str, unknown_choice: object
@@ -160,6 +158,11 @@ def _set_removed_user_repos(data: dict) -> None:
     data["users"] = {"U1": {"repos": ["secret-repo"]}}
 
 
+def _set_removed_project_map(data: dict) -> None:
+    # Any value: "builtin" (the old default), "herdrmap" (which pan never accepted) or junk.
+    data["project_map"] = "secret-project-map"
+
+
 def _no_removed_keys(data: dict) -> None:
     data["users"] = {"U1": {"channels": ["C1"]}}
 
@@ -172,9 +175,18 @@ def _no_removed_keys(data: dict) -> None:
         (_set_removed_paths_logs, "paths.logs"),
         (_set_removed_user_autonomy, "users.*.autonomy"),
         (_set_removed_user_repos, "users.*.repos"),
+        (_set_removed_project_map, "project_map"),
         (_no_removed_keys, None),
     ],
-    ids=["defaults", "gated-ops", "paths-logs", "user-autonomy", "user-repos", "none"],
+    ids=[
+        "defaults",
+        "gated-ops",
+        "paths-logs",
+        "user-autonomy",
+        "user-repos",
+        "project-map",
+        "none",
+    ],
 )
 def test_removed_config_keys_are_named_in_one_warning(
     tmp_path: Path,

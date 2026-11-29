@@ -125,6 +125,14 @@ class HandoffTargetNotFoundError(PanError): ...
 class TargetInOtherProjectError(PanError): ...
 
 
+# pan could not read its project map (herdrmap is missing, failed, timed out or printed a map
+# pan cannot read), so it sees no projects. Only the commands that need a project raise it
+# (`pan send --project`, `pan handoff`, confirming a proposed project); nothing was sent or
+# tied. Everything else treats every session as standalone. A source adapter may raise its own
+# subclass (the herdrmap adapter raises HerdrmapError).
+class ProjectMapUnavailableError(PanError): ...
+
+
 # Installing, loading, unloading or reading pan's launchd agents failed (`pan service`).
 class ServiceError(PanError): ...
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pan.core.errors import SessionBusyError, TargetBlockedError
 from pan.core.events import NotDelivered, NotDeliveredReason
-from pan.core.models import AgentStatus, Conversation, Terminal, TerminalState
+from pan.core.models import AgentStatus, Conversation, Terminal
 from pan.core.seams import Reporter, TerminalHost
 from pan.utils.config import CLAUDE_AGENT_NAMES, KNOWN_AGENT_NAMES
 
@@ -14,15 +14,9 @@ _READY_STATUSES = frozenset({AgentStatus.IDLE, AgentStatus.DONE})
 
 def is_agent_session(agent: str | None, agent_status: AgentStatus) -> bool:
     # A coding agent: it reports a status, or hc names a known agent as its program (one that
-    # has not reported yet). Anything else (a shell, a dev server, `tail`) is not a session:
-    # the project map never makes it a stream or lets it make its parent an orchestrator.
+    # has not reported yet). Anything else (a shell, a dev server, `tail`) is not a session, and
+    # the Slack sessions list leaves it out.
     return agent_status is not AgentStatus.NONE or agent in KNOWN_AGENT_NAMES
-
-
-def is_live_agent_session(terminal: Terminal) -> bool:
-    return terminal.state is TerminalState.LIVE and is_agent_session(
-        terminal.agent, terminal.agent_status
-    )
 
 
 def session_name(terminal: Terminal) -> str:

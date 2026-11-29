@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from inbox_fakes import FakeInboxDirectory
-from project_map_fakes import FakeProjectMapSource
+from project_map_fakes import FakeProjectMapSource, UnavailableProjectMapSource
 from reporter_fakes import RecordingReporter
 from terminal_host_fakes import FakeTerminalHost, make_terminal
 
@@ -30,6 +30,7 @@ from pan.core.errors import (
     NoExactMatchError,
     NotAwaitingHandoffError,
     PanError,
+    ProjectMapUnavailableError,
     SessionBusyError,
     SlackPostError,
     TargetBlockedError,
@@ -53,6 +54,7 @@ from pan.core.events import (
 from pan.core.models import (
     AgentStatus,
     Conversation,
+    PendingConfirmation,
     ProjectHandoff,
     ReplyMode,
     StatusState,
@@ -135,7 +137,7 @@ def _hand(
     *,
     conversation: Conversation = _CONVERSATION,
     task: str = "fix the login page",
-    project_map_source: FakeProjectMapSource | None = None,
+    project_map_source: FakeProjectMapSource | UnavailableProjectMapSource | None = None,
 ) -> ThreadRecord:
     return hand_to_project(
         conversation=conversation,
@@ -602,6 +604,118 @@ def test_propose_a_project_then_confirm_hands_it_over(tmp_path: Path) -> None:
     assert record is not None
     assert record.awaiting_handoff
     assert confirmations.get(_CONVERSATION) is None
+
+
+def test_a_project_hand_without_a_project_map_refuses_and_sends_nothing(tmp_path: Path) -> None:
+    terminal_host = _host(_terminals())
+    thread_map = _thread_map(tmp_path)
+    reporter = RecordingReporter()
+
+    with pytest.raises(ProjectMapUnavailableError, match="herdrmap is not installed"):
+        _hand(
+            terminal_host,
+            thread_map,
+            reporter,
+            project_map_source=UnavailableProjectMapSource("herdrmap is not installed"),
+        )
+
+    assert terminal_host.sent == []
+    assert thread_map.get(_CONVERSATION) is None
+    assert reporter.reports == []
+
+
+def test_proposing_without_a_project_map_asks_only_about_the_sessions(tmp_path: Path) -> None:
+    terminal_host = _host(_terminals())
+    reporter = RecordingReporter()
+
+    pending = propose_sessions(
+        conversation=_CONVERSATION,
+        selector="atlas",
+        task="fix the login page",
+        requester="U000TEST",
+        reply_in_slack=False,
+        candidate_addresses=["t60"],
+        project_addresses=["t40"],
+        terminal_host=terminal_host,
+        confirmations=FilePendingConfirmations(tmp_path / "confirmations.json"),
+        reporter=reporter,
+        clock=FixedClock(),
+        project_map_source=UnavailableProjectMapSource(),
+    )
+
+    # No map means no projects: the proposed project is dropped, the session is still asked.
+    assert pending is not None
+    assert [(candidate.address, candidate.project) for candidate in pending.candidates] == [
+        ("t60", None)
+    ]
+    assert terminal_host.sent == []
+
+
+def _propose_atlas(
+    tmp_path: Path,
+    terminal_host: FakeTerminalHost,
+    reporter: RecordingReporter,
+    project_map_source: FakeProjectMapSource | UnavailableProjectMapSource,
+) -> PendingConfirmation | None:
+    return propose_sessions(
+        conversation=_CONVERSATION,
+        selector="atlass",
+        task="fix the login page",
+        requester="U000TEST",
+        reply_in_slack=False,
+        candidate_addresses=[],
+        project_addresses=["t40"],
+        terminal_host=terminal_host,
+        confirmations=FilePendingConfirmations(tmp_path / "confirmations.json"),
+        reporter=reporter,
+        clock=FixedClock(),
+        project_map_source=project_map_source,
+    )
+
+
+def test_proposing_only_projects_without_a_project_map_refuses(tmp_path: Path) -> None:
+    terminal_host = _host(_terminals())
+    reporter = RecordingReporter()
+
+    with pytest.raises(ProjectMapUnavailableError):
+        _propose_atlas(tmp_path, terminal_host, reporter, UnavailableProjectMapSource())
+
+    # Not "no session matches": nothing is asked or stored, and nothing is typed.
+    assert reporter.reports == []
+    assert FilePendingConfirmations(tmp_path / "confirmations.json").get(_CONVERSATION) is None
+    assert terminal_host.sent == []
+
+
+def test_confirming_a_project_without_a_project_map_keeps_the_question(tmp_path: Path) -> None:
+    terminal_host = _host(_terminals())
+    thread_map = _thread_map(tmp_path)
+    confirmations = FilePendingConfirmations(tmp_path / "confirmations.json")
+    _propose_atlas(tmp_path, terminal_host, RecordingReporter(), _map_source())
+    confirmations.mark_answered(_CONVERSATION, _NOW, "yes")
+    reporter = RecordingReporter()
+
+    with pytest.raises(ProjectMapUnavailableError):
+        confirm_session(
+            conversation=_CONVERSATION,
+            choice="yes",
+            terminal_host=terminal_host,
+            thread_map=thread_map,
+            inbox_directory=FakeInboxDirectory(),
+            confirmations=confirmations,
+            reporter=reporter,
+            clock=FixedClock(),
+            project_map_source=UnavailableProjectMapSource(),
+            thread_link=lambda: _THREAD_LINK,
+        )
+
+    assert terminal_host.sent == []
+    assert thread_map.get(_CONVERSATION) is None
+    assert reporter.reports == []
+    # The question and its answer stay, so the same confirm works once herdrmap does.
+    kept = confirmations.get(_CONVERSATION)
+    assert kept is not None
+    assert kept.answer_text == "yes"
+    assert [candidate.project for candidate in kept.candidates] == ["atlas"]
 
 
 @pytest.mark.parametrize(

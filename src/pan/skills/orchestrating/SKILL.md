@@ -108,6 +108,10 @@ project's orchestrator, which only picks the stream (it does not do the task unl
 to itself); the thread waits for it, and nothing that orchestrator says reaches the thread.
 `pan handoff` then types the task into the stream picked. Exit 28: no project matches exactly or the name is not in their
 message; nothing was sent: propose with `--project-candidate`. Exit 26 or 23: pan replied.
+Exit 40: pan cannot read the project map (herdrmap is unavailable; the error says why), so
+there are no projects and nothing was sent: say in one line with `pan slack-post` that projects
+are unavailable right now and they can name a session (`to <name>`) or start a new one. Every
+session in `pan sessions --json` then has `project` null.
 A follow-up while `tie.awaiting_handoff` is true is a plain `pan send` (no `--to`): pan types it
 into that orchestrator again with the same command. Exit 22 there: the orchestrator has ended,
 pan untied the thread and said so; do nothing more. If the person names a stream there ("to
@@ -120,7 +124,9 @@ not part of the task):
 or, when they also gave it a new task, `pan send --to` as usual. `pan handoff` exits 37 (the
 thread is not waiting for a handoff), 38 (no live session has that exact address or name) or 39
 (that session is in another project): ask which stream they mean with `pan slack-post`; exit 28:
-the name is not in their message; exit 26 or 23: pan replied, and the thread keeps waiting.
+the name is not in their message; exit 26 or 23: pan replied, and the thread keeps waiting;
+exit 40: herdrmap is unavailable, nothing was tied and the thread keeps waiting: say so in one
+line with `pan slack-post`.
 
 **Propose** (only after exit 28): run `pan sessions --json`, compare each live session's `name`,
 `where`, `cwd`, `label`, `last_ask`, `inbox_thread_name`, `project`, `role`, `goal` and
@@ -132,7 +138,9 @@ sessions (same `project_root`):
 
 After `pan send --project` exited 28, propose projects instead: pass `--project-candidate
 <orchestrator address>` (up to 3) in place of `--candidate`, never both; it asks "Send this to the
-<project> project?", and confirming hands the task to that project as above.
+<project> project?", and confirming hands the task to that project as above. Exit 40: herdrmap
+is unavailable, so there are no projects and nothing was asked: say in one line with `pan
+slack-post` that projects are unavailable right now.
 
 It asks the person in the thread and types nothing; their reply arrives as a new item. Exit 28:
 `--item` is not the requester's newest message in the thread; pan already said so.
@@ -148,7 +156,10 @@ A pick by words ("the docs one") is not enough: ask them to reply with the numbe
 message about something else, is `pan confirm --thread <thread> --channel <channel> --cancel`
 (posts "Not sent."), then handle a new request in it as usual. Exit 34: no reply since pan last
 asked, a reply that declines, or a number they did not type; do not retry. Exit 26 or 23: the
-question stays open and needs a new reply. Exit 20: the session ended. A reply from anyone else
+question stays open and needs a new reply. Exit 20: the session ended. Exit 40 (a project was
+chosen): herdrmap is unavailable and nothing was sent; say in one line with `pan slack-post` that
+projects are unavailable right now. The question and its answer stay as they are, so run the same
+`pan confirm` again once projects work. A reply from anyone else
 (`answered_by_requester` false) never confirms.
 
 **Check** the tied session's latest answer: `pan check --thread <thread> --channel <channel>`.

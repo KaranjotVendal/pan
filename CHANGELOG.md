@@ -66,6 +66,25 @@ as it works.
 
 ### Changed
 
+- pan reads its project map from herdrmap only (decisions/0004-project-routing.md). The new
+  `data/adapters/herdrmap.py` (`HerdrmapProjectMapSource`) runs `herdrmap map --json --attention
+  none` (20 second timeout, `HERDRMAP_MAP_TIMEOUT_SECONDS`), reads `version` 1 to 4 silently and a newer one
+  with one warning (herdrmap is alpha and bumps often; a version below 1 or not an int is
+  refused), and keeps
+  herdrmap's roles, sessions, branches and goals; `frontend/wiring.py` builds it directly, and
+  ruff bans importing the adapter anywhere else (`TID251`). It ignores the `terminals` argument:
+  herdrmap reads the host itself. A failure (not installed, a timeout, a non-zero exit, with
+  herdrmap's own message, or output pan cannot read) raises `HerdrmapError`, a
+  `ProjectMapUnavailableError`, and is logged once at WARNING. pan then sees no projects: `pan
+  sessions` lists every session as standalone, a proposal of sessions and projects drops the
+  projects, exact `to <name>` sends and new sessions are unaffected, and `pan send --project`,
+  `pan handoff`, `pan propose` with only `--project-candidate` and `pan confirm` with a project
+  chosen exit 40 with nothing sent, asked or tied (an open question stays open). A role pan has
+  no member for is read from the session's place in the map. herdrmap is now a requirement
+  (README).
+- Config `project_map` is no longer read: a config that still has it loads, with one warning
+  naming the key (`REMOVED_TOP_LEVEL_CONFIG_KEYS`), whatever its value.
+
 - ruff now checks for the mistakes coding agents make most often (decisions/0003-lint-rules.md):
   private names stay private (`PLC2701` and `SLF001`, with `preview` on only for the rules
   named and ruff pinned to `<0.16`; inside `pan` the new `tests/unit/test_private_names.py`
@@ -226,6 +245,12 @@ as it works.
 
 ### Removed
 
+- pan's built-in project map: `backend/project_map.py` (`BuiltinProjectMapSource`,
+  `map_projects`, `ProjectPlace`), the `backend/project_map_sources.py` registry
+  (`PROJECT_MAP_SOURCES`), `ProjectMapKind` and `PanConfig.project_map`, and the helpers only it
+  used: `data/workset.py`, `GitWorktreeAdapter.current_branch` (with the git adapter's timeout
+  option and `GIT_BRANCH_READ_TIMEOUT_SECONDS`), `delivery.is_live_agent_session`,
+  `WORKSET_GOAL_MAX_LENGTH`, `WORKSET_RELATIVE_PATH` and `STREAM_NAME_PREFIX`.
 - `parse_directive`, `parse_route`, `route_for_source`, `parse_confirm_reply`, the retired-flag
   notices, `TaskMode`, `RouteKind`, `Route`, `Directive`, `InboxItem.route`, `OpenQuestions`,
   `route_with_pending`, `select_sessions_for_slack`, `match_words` and
