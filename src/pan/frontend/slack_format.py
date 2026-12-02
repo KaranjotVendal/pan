@@ -18,6 +18,13 @@ _FENCED_CODE = re.compile(r"(```(?:[^\n]*\n)?[\s\S]*?```)")
 _INLINE_CODE = re.compile(r"(`[^`]+`)")
 _MARKDOWN_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
 _SLACK_ENTITY = re.compile(r"(<(?:[@#!]|(?:https?|mailto|tel):)[^>\n]+>)")
+# A Slack entity that is not the target of a Markdown link (`[label](<https://...>)`): protected
+# before the Markdown-link pass, so a link already in the text (`<https://a/?x=[b](c)>`) is kept
+# whole and is never cut into another link.
+_STANDALONE_SLACK_ENTITY = re.compile(r"(?<!\]\()" + _SLACK_ENTITY.pattern)
+# A Markdown link becomes a Slack link only to a web or mail address. Any other target stays
+# text, so `[all](!channel)` or `[x](@U123)` can never become a mention that notifies people.
+_LINKABLE_TARGET = re.compile(r"^(?:https?://|mailto:)", re.IGNORECASE)
 _BLOCKQUOTE_MARKER = re.compile(r"^(>+\s)", re.MULTILINE)
 _HEADER = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 _HEADER_INNER_BOLD = re.compile(r"\*\*(.+?)\*\*")
@@ -51,6 +58,8 @@ def to_slack_mrkdwn(text: str) -> str:
         url = match.group(2).strip()
         if url.startswith("<") and url.endswith(">"):
             url = url[1:-1].strip()
+        if not _LINKABLE_TARGET.match(url):
+            return stash(_escape_control_characters(match.group(0)))
         return stash(f"<{url}|{label}>")
 
     def convert_header(match: re.Match[str]) -> str:
@@ -60,14 +69,12 @@ def to_slack_mrkdwn(text: str) -> str:
     # Protect regions that must survive every later pass byte-for-byte.
     text = _FENCED_CODE.sub(lambda match: stash(match.group(0)), text)
     text = _INLINE_CODE.sub(lambda match: stash(match.group(0)), text)
+    text = _STANDALONE_SLACK_ENTITY.sub(lambda match: stash(match.group(1)), text)
     text = _MARKDOWN_LINK.sub(convert_link, text)
     text = _SLACK_ENTITY.sub(lambda match: stash(match.group(1)), text)
     text = _BLOCKQUOTE_MARKER.sub(lambda match: stash(match.group(0)), text)
 
-    # Escape Slack control characters in the remaining plain text; unescape first so
-    # already-escaped input is not double-escaped.
-    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = _escape_control_characters(text)
 
     # Emphasis passes: bold/italic/strikethrough map to their mrkdwn spellings, headers
     # degrade to a bold line. Each result is stashed so a later pass never re-splits it.
@@ -85,6 +92,13 @@ def to_slack_mrkdwn(text: str) -> str:
     for key in reversed(placeholders):
         text = text.replace(key, placeholders[key])
     return text
+
+
+def _escape_control_characters(text: str) -> str:
+    # Escape Slack control characters in plain text; unescape first so already-escaped input is
+    # not double-escaped.
+    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _split_row(line: str) -> list[str]:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pan.core.models import Terminal
+    from pan.core.models import Conversation, Terminal
 
 
 class PanError(Exception): ...
@@ -131,6 +131,25 @@ class TargetInOtherProjectError(PanError): ...
 # tied. Everything else treats every session as standalone. A source adapter may raise its own
 # subclass (the herdrmap adapter raises HerdrmapError).
 class ProjectMapUnavailableError(PanError): ...
+
+
+# `pan share` was given no usable link: not one https URL with a host and no spaces, a URL or
+# note too long, or more input than it reads. Nothing was posted or queued.
+class InvalidShareError(PanError): ...
+
+
+# `pan share` has no `share` section (channel and author) in the config. Nothing was posted or
+# queued.
+class ShareNotConfiguredError(PanError): ...
+
+
+class ShareNotQueuedError(PanError):
+    # `pan share` posted the link but could not queue the request in pan's inbox. Carries the
+    # thread it posted, so the CLI still prints its link and the phone does not retry blindly;
+    # pan says in that thread how to try again (when that post works too).
+    def __init__(self, conversation: Conversation) -> None:
+        self.conversation = conversation
+        super().__init__(f"posted the share in thread {conversation.id} but could not queue it")
 
 
 # Installing, loading, unloading or reading pan's launchd agents failed (`pan service`).

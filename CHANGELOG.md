@@ -9,6 +9,26 @@ as it works.
 
 ### Added
 
+- `pan share <url> [--note <text>]` and `pan share --stdin` (`frontend/share.py`): share a link from
+  an iPhone (a Shortcuts "Run Script Over SSH" action on a key forced to `pan share --stdin`) and
+  have pan handle it like an `@pan` message. It posts "Shared from phone: <url>" with the note
+  quoted under it as a new top-level message in the new optional config section `share` (`channel`,
+  `author`; `ShareConfig`), appends the same InboxItem the gateway writes for a mention (author
+  `share.author`, the new message's thread, `mentioned` true, raw text the note then the URL, id
+  `share-<uuid>`), and prints the thread's permalink (its channel and ts when there is none).
+  Unlike a mention, the gateway does not learn of the thread, so replies there need `@pan` until
+  the orchestrator ties it to a session. When the post works but the append fails, pan replies in
+  the thread "I couldn't queue this request. Mention @pan in this thread to try again.", still
+  prints the link and exits 43 (`ShareNotQueuedError`). With
+  `--stdin` the first non-blank line is the URL and the rest the note, at most 8 KiB. Only one
+  `https://` URL with a host, no whitespace and none of `<`, `>`, `|`, a backtick, `[` or `]`, at most 2000
+  characters, with a note of at most 2000, is accepted; anything else exits 41
+  (`InvalidShareError`). No `share` section exits 42 (`ShareNotConfiguredError`); an author the
+  allowlist does not allow in that channel exits 10. Nothing is posted or queued on a refusal. The
+  new `SlackAdapter.post_new_thread` and `slack_post_new_thread` post the message through the
+  single egress; it turns timeouts and connection errors into `SlackPostError` too. The
+  orchestrating skill says how to handle a shared link, and the README has
+  "Sharing from an iPhone".
 - Project routing (decisions/0004-project-routing.md). `pan send --project <project>` hands a
   task to the orchestrator of the project the person named exactly (its label, or its
   orchestrator's exact address or name, in their message, else exit 28): pan types the task, the
@@ -66,6 +86,16 @@ as it works.
 
 ### Changed
 
+- The status message's task label (`status_label`) is never cut inside a web address: when the
+  cut would land in one (the whole word holding `http://` or `https://`), the label ends just
+  before it with "...", or is only "..." when the task starts with one. A cut-off address showed
+  as a working link to the wrong place.
+- `to_slack_mrkdwn` makes a Markdown link a Slack link only when its target is an `http(s)://`
+  or `mailto:` address; any other target stays text, so `[all](!channel)` or `[x](@U0123ABCD)`
+  in any post can no longer notify people. A Markdown link to a local file now stays text too (its
+  path cut in public posts) instead of showing only its label. A Slack link already in the text
+  (`<https://...>`, not the target of a Markdown link) is protected before the Markdown-link pass,
+  so a URL holding `[a](b)` is no longer cut into another link.
 - pan calls `herdrmap map` with `--no-extras` too, skipping herdrmap's plugin extras, which pan
   does not read. A map read went from about 3 seconds to under 1. A herdrmap too old to know
   the flag now fails as a usage error, so update herdrmap with pan.
