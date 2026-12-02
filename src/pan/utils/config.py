@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from pan.core.errors import ConfigMissingError
+from pan.core.errors import ConfigMissingError, ConfigNotFoundError
 from pan.core.models import PanConfig, TerminalHostKind
 from pan.utils.logging import initialise_logger
 
@@ -33,11 +33,14 @@ WATCHER_DEBOUNCE_SECONDS = 1.0
 # map read per check; hc is asked only while a thread waits.
 HANDOFF_SWEEP_SECONDS = 15.0
 
-# The launchd agents `pan service` installs, in install order: the gateway and watcher are
-# KeepAlive services, and `up` runs `pan up` once at login (it needs the other two up first).
-# Each is the per-user LaunchAgent com.pan.<name>, rendered from the package's
-# launchd/com.pan.<name>.plist.template.
-LAUNCHD_SERVICE_NAMES: tuple[str, ...] = ("gateway", "watcher", "up")
+# The launchd agents `pan service` installs, in install order: the gateway, the Telegram
+# gateway and the watcher are KeepAlive services, and `up` runs `pan up` once at login (it needs
+# the others up first). Each is the per-user LaunchAgent com.pan.<name>, rendered from the
+# package's launchd/com.pan.<name>.plist.template. The telegram agent (`pan telegram-gateway`)
+# is installed only when the config has `telegram`: without it the agent would crash-loop.
+LAUNCHD_SERVICE_NAMES: tuple[str, ...] = ("gateway", "telegram", "watcher", "up")
+LAUNCHD_GATEWAY_SERVICE_NAME = "gateway"
+LAUNCHD_TELEGRAM_SERVICE_NAME = "telegram"
 LAUNCHD_LABEL_PREFIX = "com.pan."
 LAUNCHD_TEMPLATE_SUFFIX = ".plist.template"
 # The two placeholders in those templates.
@@ -121,6 +124,22 @@ CONFIRMATION_MAX_CANDIDATES = 3
 # this, and all but the newest DRAINED_LOG_MAX_ITEMS, are dropped at each drain.
 DRAINED_LOG_RETENTION = timedelta(hours=24)
 DRAINED_LOG_MAX_ITEMS = 1000
+# The Telegram reply index (reply_index.jsonl, next to the thread map) maps each message the
+# gateway accepted or pan sent to its conversation's root, so a reply finds its request. Entries
+# older than this, and all but the newest REPLY_INDEX_MAX_ENTRIES, are dropped at each write. A
+# reply to a message past this is a new request.
+REPLY_INDEX_RETENTION = timedelta(days=30)
+# Files the person sends pan (Telegram photos and documents): kept under ~/.pan/attachments, one
+# private folder per request, deleted by `pan done` and pruned once older than this.
+ATTACHMENT_RETENTION = timedelta(days=30)
+# How often the running Telegram gateway prunes them (also once at its start).
+ATTACHMENT_PRUNE_INTERVAL_SECONDS = 6 * 60 * 60
+ATTACHMENT_FOLDER_MODE = 0o700
+ATTACHMENT_FILE_MODE = 0o600
+ATTACHMENT_FILE_NAME_MAX_LENGTH = 100
+# The largest file pan downloads from Telegram (the Bot API's own getFile limit).
+TELEGRAM_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+REPLY_INDEX_MAX_ENTRIES = 5000
 
 # `pan share` (a link shared from the person's phone over SSH) reads at most this many bytes of
 # stdin; more is refused. The link and the note are each at most the given number of characters.
@@ -142,6 +161,14 @@ SLACK_TABLE_PAD_CHAR = " "
 # the part label and for mrkdwn escaping, which can lengthen the text.
 SLACK_MESSAGE_PART_MAX_LENGTH = 3500
 
+# Telegram rejects a message longer than this many characters. A long Telegram message is sent in
+# parts of at most TELEGRAM_MESSAGE_PART_MAX_LENGTH, leaving room for the "(k/n)" label.
+TELEGRAM_MESSAGE_MAX_LENGTH = 4096
+TELEGRAM_MESSAGE_PART_MAX_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH - 16
+# When Telegram's flood control asks pan to wait, a send waits once if the wait is at most this
+# many seconds, then tries again; a longer wait fails the send.
+TELEGRAM_RETRY_AFTER_MAX_SECONDS = 5.0
+
 # pan's status message in a thread shows the task as a short label, cut to this many characters.
 STATUS_LABEL_MAX_LENGTH = 80
 
@@ -157,8 +184,8 @@ HELP_FLAG_TOKENS: frozenset[str] = frozenset({"--help", "-h"})
 # truncated (and reduced to a safe charset in help.py) before it is posted.
 HELP_ECHOED_COMMAND_MAX_LENGTH = 40
 # The commands worth listing to a phone user. The rest (gateway, watcher, service, hook, inbox,
-# threads, spawn, slack-post, share) are launchd-, dev- or shortcut-only, so they are dropped from
-# the Slack listing; asking for one by name (`help inbox`) still renders it, so nothing is
+# threads, spawn, post, telegram, share) are launchd-, dev- or shortcut-only, so they are dropped
+# from the listing; asking for one by name (`help inbox`) still renders it, so nothing is
 # hard-blocked.
 HELP_USER_FACING_COMMANDS: tuple[str, ...] = (
     "sessions",
@@ -199,6 +226,33 @@ what you want in your own words, for example:
                              transcript with --full
   help [command]             this help
 Untagged replies count only in a thread pan is working in.
+""".strip()
+# The same for a private Telegram chat, where every message is to pan: no mention, and a
+# reply chain in place of a thread.
+TELEGRAM_DIRECTIVE_FLAGS_FOOTER = """
+The commands above are terminal commands (pan <command>). From Telegram, send pan's bot
+what you want in your own words, for example:
+  <task>                     a new request starts a session in a new worktree;
+                             a reply goes to the request's session
+  start a new session: ...   start a new session even for a tied request (the tie moves)
+  send to <name>: <task>     send to a live session (pan's or yours) if it is idle and tie
+                             this request to it. <name> must be typed exactly as its
+                             address, name or Herdr label; otherwise pan proposes the
+                             likely session (or up to 3) and sends only when you answer
+  check                      post the tied session's latest answer here
+  what's running             list live sessions, sent only to you
+  forget                     untie this request (the session keeps running)
+  done [--discard]           close pan's session for this request and remove its
+                             worktree and branch; kept if it has uncommitted files or
+                             unpushed commits; done --discard (the whole message) closes
+                             it anyway; a session you started yourself is only untied
+  ... reply here ...         also post the session's answers here at every turn end
+  --stream <name>            name a new session's terminal
+  relay <name> <message>     send a one-off message into a live session (ties nothing)
+  read <name> [--full]       summarize what a live session is doing, or post its whole
+                             transcript with --full
+  help [command]             this help
+Reply to a message of a request to follow it up.
 """.strip()
 
 
@@ -287,7 +341,7 @@ def load_config(path: Path | None = None) -> PanConfig:
     try:
         raw_text = config_path.read_text()
     except FileNotFoundError as error:
-        raise ConfigMissingError(f"config file not found: {config_path}") from error
+        raise ConfigNotFoundError(f"config file not found: {config_path}") from error
 
     try:
         raw_config = json.loads(raw_text)

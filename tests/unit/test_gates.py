@@ -19,7 +19,9 @@ from pan.core.errors import (
     DiscardNotRequestedError,
     NoExactMatchError,
     PanError,
+    ReportError,
     SlackPostError,
+    TelegramPostError,
     XSourceRefusedError,
 )
 from pan.core.events import Event, ThreadNotice, ThreadNoticeReason
@@ -74,7 +76,7 @@ class _ReporterOpener:
     # The OpenReporter a gate is given: opening it raises `open_error` (no credentials), else
     # it hands out its recording reporter, whose reports raise `report_error` when set.
     def __init__(
-        self, *, open_error: PanError | None = None, report_error: SlackPostError | None = None
+        self, *, open_error: PanError | None = None, report_error: ReportError | None = None
     ) -> None:
         self.reporter = RecordingReporter()
         self.reporter.error = report_error
@@ -236,9 +238,10 @@ def test_require_named_target_refuses_a_target_not_named_without_a_notice() -> N
     "opener",
     [
         _ReporterOpener(report_error=SlackPostError("not delivered")),
+        _ReporterOpener(report_error=TelegramPostError("not delivered")),
         _ReporterOpener(open_error=CredentialsError("no credentials")),
     ],
-    ids=["post-failed", "no-credentials"],
+    ids=["post-failed", "telegram-post-failed", "no-credentials"],
 )
 def test_a_refusal_stands_when_its_notice_cannot_be_posted(opener: _ReporterOpener) -> None:
     with pytest.raises(NoExactMatchError):

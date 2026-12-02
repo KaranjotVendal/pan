@@ -35,6 +35,7 @@ from pan.backend.project_routing import hand_to_project, nudge_unhanded_threads
 from pan.backend.service import (
     install_services,
     resolve_pan_binary,
+    service_label,
     service_statuses,
     uninstall_services,
 )
@@ -55,6 +56,7 @@ from pan.backend.spawn import ClaudeLauncher, reopen_worker, spawn_worker
 from pan.core.errors import (
     BriefUnavailableError,
     ConfigMissingError,
+    ConfigNotFoundError,
     CredentialsError,
     DiscardNotRequestedError,
     GitWorktreeError,
@@ -77,6 +79,7 @@ from pan.core.errors import (
     TargetBlockedError,
     TargetInOtherProjectError,
     TargetNotFoundError,
+    TelegramPostError,
     TerminalGoneError,
     TerminalHostError,
     TerminalNameTakenError,
@@ -87,17 +90,20 @@ from pan.core.errors import (
     UnsavedWorkError,
     XSourceRefusedError,
 )
+from pan.core.events import AnswerReady
 from pan.core.models import (
     Conversation,
+    PanConfig,
     RequestOrigin,
     SessionSummary,
     SlackCredentials,
+    TelegramCredentials,
+    ThreadSource,
     WorkerStatus,
 )
 from pan.core.seams import Reporter, ThreadMap
 from pan.data.adapters.launchd import build_service_manager
 from pan.data.threadmap import conversation_for_id
-from pan.frontend.gateway.slack_post import slack_post
 from pan.frontend.hooks.inbox_link import inbox_link_hook
 from pan.frontend.hooks.notification import notification_hook
 from pan.frontend.hooks.session_start import session_start_hook
@@ -114,14 +120,26 @@ from pan.frontend.slack_render import listed_sessions, sessions_to_show
 from pan.frontend.watcher import WatchdogInboxWatcher
 from pan.frontend.wiring import Wiring, load_wiring
 from pan.utils.clock import UuidGen
-from pan.utils.config import READ_FULL_HISTORY_LINES, READ_RECENT_LINES, SHARE_STDIN_MAX_BYTES
-from pan.utils.credentials import load_credentials, save_credentials
+from pan.utils.config import (
+    LAUNCHD_GATEWAY_SERVICE_NAME,
+    LAUNCHD_TELEGRAM_SERVICE_NAME,
+    READ_FULL_HISTORY_LINES,
+    READ_RECENT_LINES,
+    SHARE_STDIN_MAX_BYTES,
+)
+from pan.utils.credentials import (
+    DEFAULT_CREDENTIALS_PATH,
+    load_credentials,
+    load_telegram_credentials,
+    save_credentials,
+    save_telegram_credentials,
+)
 from pan.utils.logging import initialise_logger
 
 logger = initialise_logger(__name__)
 
 app = typer.Typer(
-    no_args_is_help=True, add_completion=False, help="pan — Slack coding orchestrator"
+    no_args_is_help=True, add_completion=False, help="pan — Slack and Telegram coding orchestrator"
 )
 config_app = typer.Typer(no_args_is_help=True, help="Manage config and credentials")
 inbox_app = typer.Typer(no_args_is_help=True, help="Inbox queue operations")
@@ -135,6 +153,8 @@ app.add_typer(inbox_app, name="inbox")
 app.add_typer(threads_app, name="threads")
 app.add_typer(hook_app, name="hook")
 app.add_typer(service_app, name="service")
+telegram_app = typer.Typer(no_args_is_help=True, help="Telegram setup helpers")
+app.add_typer(telegram_app, name="telegram")
 
 # Documented taxonomy -> exit-code table. Unclassified exceptions are defects and
 # surface as tracebacks (Principle 4), never mapped here.
@@ -171,6 +191,7 @@ _EXIT_CODES: dict[type[PanError], int] = {
     InvalidShareError: 41,
     ShareNotConfiguredError: 42,
     ShareNotQueuedError: 43,
+    TelegramPostError: 44,
 }
 
 
@@ -188,6 +209,28 @@ def _exit_code_for(error: PanError) -> int:
 def gateway() -> None:
     """Run the always-on Bolt Socket Mode gateway (blocking; launchd-supervised)."""
     load_wiring().gateway_slack_adapter().start()
+
+
+@app.command("telegram-gateway")
+def telegram_gateway() -> None:
+    """Run the always-on Telegram gateway: long polling for the owner's messages to pan's bot
+    (blocking; launchd-supervised). Needs the config's telegram section (exit 11) and the bot
+    token (exit 12)."""
+    load_wiring().run_telegram_gateway()
+
+
+@telegram_app.command("whoami")
+def telegram_whoami() -> None:
+    """Print the user ids that sent pan's bot a message, to put in the config as
+    telegram.owner_user_id. Reads the waiting messages once and accepts none of them; stop
+    pan telegram-gateway first (only one process may read a bot's messages)."""
+    sender_ids = load_wiring().telegram_bot_api().recent_sender_ids()
+    if not sender_ids:
+        typer.echo("no messages yet: send the bot a message in Telegram, then run this again")
+        return
+    typer.echo("user ids that sent the bot a message:")
+    for sender_id in sender_ids:
+        typer.echo(str(sender_id))
 
 
 @app.command()
@@ -215,14 +258,51 @@ def watcher() -> None:
 
 @service_app.command("install")
 def service_install() -> None:
-    """Install and load the gateway, watcher and up LaunchAgents, so pan starts at login.
-    Running it again reinstalls them."""
+    """Install and load the gateway, watcher and up LaunchAgents, so pan starts at login, and
+    the Telegram gateway's when the config has telegram. A gateway without its tokens (or
+    Telegram without its config) is not installed, and says why; one left from an earlier
+    install is removed. Running it again reinstalls them."""
+    skipped = _skipped_agents()
     home = Path.home()
     pan_binary = resolve_pan_binary(home)
-    labels = install_services(build_service_manager(home), home=home, pan_binary=pan_binary)
+    for name, reason in skipped.items():
+        typer.echo(f"{service_label(name)} not installed: {reason}")
+    labels = install_services(
+        build_service_manager(home), home=home, pan_binary=pan_binary, skipped=skipped
+    )
     for label in labels:
         typer.echo(f"loaded {label}")
     typer.echo(f"agents run {pan_binary}; logs in {home / '.pan' / 'logs'}")
+
+
+def _has_credentials(load: Callable[[Path], object], path: Path) -> bool:
+    # Whether the credentials file holds these tokens; their values are never looked at.
+    try:
+        load(path)
+    except CredentialsError:
+        return False
+    return True
+
+
+def _skipped_agents() -> dict[str, str]:
+    # The gateways that cannot run, by service name, with why: each would only restart forever
+    # under KeepAlive. The Slack gateway needs the Slack tokens; the Telegram gateway the
+    # config's `telegram` section and the bot token. With no config file at all, the Slack
+    # tokens are looked for in the default credentials file; a config that cannot be read
+    # fails the install (exit 11) before anything is changed.
+    try:
+        config: PanConfig | None = load_wiring().config
+    except ConfigNotFoundError:
+        config = None
+    credentials_path = config.paths.credentials if config is not None else DEFAULT_CREDENTIALS_PATH
+    skipped: dict[str, str] = {}
+    if not _has_credentials(load_credentials, credentials_path):
+        skipped[LAUNCHD_GATEWAY_SERVICE_NAME] = "no Slack tokens (pan config set-token)"
+    if config is None or config.telegram is None:
+        skipped[LAUNCHD_TELEGRAM_SERVICE_NAME] = "no telegram section in the config"
+    elif not _has_credentials(load_telegram_credentials, credentials_path):
+        skipped[LAUNCHD_TELEGRAM_SERVICE_NAME] = "no Telegram token (pan config set-telegram-token)"
+    return skipped
 
 
 @service_app.command("uninstall")
@@ -252,7 +332,8 @@ def config_set_token(
     bot_token: str = typer.Option(..., prompt=True, hide_input=True),
     app_token: str = typer.Option(..., prompt=True, hide_input=True),
 ) -> None:
-    """Write ~/.pan/credentials.json at mode 0600."""
+    """Write the Slack tokens into ~/.pan/credentials.json at mode 0600, keeping the Telegram
+    token."""
     config = load_wiring().config
     save_credentials(
         SlackCredentials(bot_token=SecretStr(bot_token), app_token=SecretStr(app_token)),
@@ -261,11 +342,30 @@ def config_set_token(
     typer.echo("credentials saved")
 
 
+@config_app.command("set-telegram-token")
+def config_set_telegram_token(
+    bot_token: str = typer.Option(..., prompt=True, hide_input=True),
+) -> None:
+    """Write the Telegram bot token (from @BotFather) into ~/.pan/credentials.json at mode 0600,
+    keeping the Slack tokens."""
+    config = load_wiring().config
+    save_telegram_credentials(
+        TelegramCredentials(bot_token=SecretStr(bot_token)), config.paths.credentials
+    )
+    typer.echo("telegram token saved")
+
+
 @config_app.command("show")
 def config_show() -> None:
     """Print the resolved config (credentials masked)."""
     config = load_wiring().config
     typer.echo(config.model_dump_json(indent=2))
+    try:
+        load_telegram_credentials(config.paths.credentials)
+    except CredentialsError:
+        typer.echo("telegram token: not set")
+    else:
+        typer.echo("telegram token: set")
     try:
         credentials = load_credentials(config.paths.credentials)
     except CredentialsError:
@@ -314,7 +414,9 @@ def spawn(
     channel: str = typer.Option(..., "--channel"),
     stream: str | None = typer.Option(None, "--stream"),
     repo: Path | None = typer.Option(None, "--repo"),
-    requester: str | None = typer.Option(None, "--requester", help="the sender's Slack user id"),
+    requester: str | None = typer.Option(
+        None, "--requester", help="the sender's id (Slack or Telegram user id)"
+    ),
     request_text: str | None = typer.Option(
         None, "--request-text", help="the original message; 'reply in slack' in it sets the mode"
     ),
@@ -332,7 +434,8 @@ def spawn(
     Slack thread first with its own Slack read-thread tool."""
     wiring = load_wiring()
     config = wiring.config
-    reporter = wiring.reporter
+    conversation = conversation_for(thread, channel)
+    reporter = wiring.reporter_for(conversation)
     terminal_host = wiring.terminal_host
     # spawn_worker already posts the failure notice and records a FAILED ThreadRecord,
     # then re-raises SpawnError, so this boundary only maps the exit code (no double post).
@@ -340,7 +443,7 @@ def spawn(
     # is created or posted.
     spawn_worker(
         origin=RequestOrigin(
-            conversation=Conversation.slack(thread, channel),
+            conversation=conversation,
             from_thread_reply=thread_reply,
             requester=requester,
         ),
@@ -383,7 +486,7 @@ def reopen(
     record = wiring.thread_map.get(conversation_for_id(wiring.thread_map, thread))
     if record is None:
         raise ThreadNotFoundError(f"no thread record for thread_ts={thread}")
-    reporter = wiring.reporter
+    reporter = wiring.reporter_for(record.conversation)
     terminal_host = wiring.terminal_host
     # reopen_worker posts its own failure notice and re-raises SpawnError; this boundary
     # only maps the exit code.
@@ -419,14 +522,26 @@ def threads_set(
     typer.echo(f"{thread} -> {status.value}")
 
 
-@app.command("slack-post")
-def slack_post_command(
+def post_command(
     thread: str = typer.Option(..., "--thread"),
-    channel: str = typer.Option(..., "--channel"),
+    channel: str = typer.Option(..., "--channel", help="the channel, or tg:<chat> for Telegram"),
     text: str = typer.Option(..., "--text"),
 ) -> None:
-    """Post text to a Slack thread via the one egress path (INV-4)."""
-    slack_post(load_wiring().slack, Conversation.slack(thread, channel), text)
+    """Post text in the thread (Slack) or chat (Telegram), in parts when long, through the one
+    egress path for its source (INV-4)."""
+    conversation = conversation_for(thread, channel)
+    load_wiring().reporter_for(conversation).report(conversation, AnswerReady(text=text))
+
+
+app.command("post")(post_command)
+# The name from before Telegram, kept so older orchestrator sessions keep working.
+app.command("slack-post", hidden=True)(post_command)
+
+
+def conversation_for(thread: str, channel: str) -> Conversation:
+    # The conversation a command's --thread and --channel name: a `tg:<chat>` channel is a
+    # Telegram chat, anything else a Slack channel.
+    return Conversation.for_place(thread, channel)
 
 
 @app.command()
@@ -488,11 +603,13 @@ def _dispatch_completion_hook(
     hook_fn: Callable[..., None],
     raw_stdin: str,
     thread_map: ThreadMap,
-    reporter: Reporter,
+    reporter_for: Callable[[Conversation], Reporter],
 ) -> None:
     # Resolve the worker's thread from its cwd via the thread map (INV-7), then hand
     # the already-read stdin to the existing hook function. If no record matches the
     # cwd (or stdin is unparseable), exit cleanly — a hook must never crash the worker.
+    # The thread's reporter is built before the hook runs, so missing credentials fail
+    # (exit 12) before the record changes.
     cwd = _extract_cwd(raw_stdin)
     if cwd is None:
         logger.warning("completion hook: the payload carries no cwd")
@@ -501,6 +618,7 @@ def _dispatch_completion_hook(
     if record is None:
         logger.warning(f"completion hook: no thread record for cwd={cwd}")
         return
+    reporter = reporter_for(record.conversation)
     hook_fn(
         record.conversation,
         thread_map,
@@ -514,7 +632,7 @@ def _run_completion_hook(hook_fn: Callable[..., None]) -> None:
     raw_stdin = sys.stdin.read()
     wiring = load_wiring()
     thread_map = wiring.thread_map
-    _dispatch_completion_hook(hook_fn, raw_stdin, thread_map, wiring.reporter)
+    _dispatch_completion_hook(hook_fn, raw_stdin, thread_map, wiring.reporter_for)
 
 
 @hook_app.command("session-start")
@@ -651,7 +769,7 @@ def sessions(
     if show is not None and thread is not None and channel is not None and requester is not None:
         addresses = [address.strip() for address in show.split(",") if address.strip()]
         _send_sessions_privately(
-            wiring, summaries, Conversation.slack(thread, channel), requester, addresses
+            wiring, summaries, conversation_for(thread, channel), requester, addresses
         )
         return
     if any(option is not None for option in (show, thread, channel, requester)):
@@ -669,7 +787,7 @@ def _send_sessions_privately(
 ) -> None:
     orchestrator_terminal = wiring.config.orchestrator.terminal
     send_sessions_privately(
-        wiring.reporter,
+        wiring.reporter_for(conversation),
         conversation=conversation,
         requester=requester,
         sessions=sessions_to_show(summaries, orchestrator_terminal, addresses),
@@ -686,12 +804,13 @@ def check(
     its transcript, or its recent screen lines. Names its Inbox thread (looked up by name for a
     session pan did not start) and says if it is still working or waiting on a prompt."""
     wiring = load_wiring()
+    conversation = conversation_for(thread, channel)
     check_thread(
-        conversation=Conversation.slack(thread, channel),
+        conversation=conversation,
         thread_map=wiring.thread_map,
         terminal_host=wiring.terminal_host,
         inbox_directory=wiring.inbox_directory,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
         screen_lines=READ_RECENT_LINES,
     )
@@ -704,10 +823,11 @@ def forget(
 ) -> None:
     """Untie the thread from its session and say so in the thread. Never stops the session."""
     wiring = load_wiring()
+    conversation = conversation_for(thread, channel)
     forget_thread(
-        conversation=Conversation.slack(thread, channel),
+        conversation=conversation,
         thread_map=wiring.thread_map,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
     )
 
 
@@ -737,13 +857,13 @@ def done(
     exactly done --discard; otherwise nothing is touched and it exits 33 (an unusable item also
     gets a one-line reply asking to send the request again)."""
     wiring = load_wiring()
-    conversation = Conversation.slack(thread, channel)
+    conversation = conversation_for(thread, channel)
     if discard:
         require_discard_request(
             newest_drained_item(wiring.drained_log, item, conversation),
             wiring.thread_map.get(conversation),
             conversation=conversation,
-            open_reporter=lambda: wiring.reporter,
+            open_reporter=lambda: wiring.reporter_for(conversation),
         )
     done_thread(
         conversation=conversation,
@@ -753,8 +873,10 @@ def done(
         thread_map=wiring.thread_map,
         terminal_host=wiring.terminal_host,
         git=wiring.git,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
+        attachments=wiring.attachments,
+        reply_index=wiring.reply_index,
     )
 
 
@@ -779,7 +901,9 @@ def send(
         ),
     ),
     task: str = typer.Option(..., "--task"),
-    requester: str | None = typer.Option(None, "--requester", help="the sender's Slack user id"),
+    requester: str | None = typer.Option(
+        None, "--requester", help="the sender's id (Slack or Telegram user id)"
+    ),
     item: str | None = typer.Option(
         None,
         "--item",
@@ -807,7 +931,7 @@ def send(
     if to is not None and project is not None:
         raise typer.BadParameter("pass at most one of --to or --project")
     wiring = load_wiring()
-    conversation = Conversation.slack(thread, channel)
+    conversation = conversation_for(thread, channel)
     refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
     if project is not None:
         _hand_to_named_project(
@@ -820,7 +944,7 @@ def send(
             text=task,
             terminal_host=wiring.terminal_host,
             thread_map=wiring.thread_map,
-            reporter=wiring.reporter,
+            reporter=wiring.reporter_for(conversation),
             clock=wiring.clock,
             reply_in_slack=reply_in_slack,
         )
@@ -832,7 +956,7 @@ def send(
         target=to,
         requester=requester,
         conversation=conversation,
-        open_reporter=lambda: wiring.reporter,
+        open_reporter=lambda: wiring.reporter_for(conversation),
     )
     send_to_session(
         conversation=conversation,
@@ -843,12 +967,15 @@ def send(
         terminal_host=wiring.terminal_host,
         thread_map=wiring.thread_map,
         inbox_directory=wiring.inbox_directory,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
     )
 
 
-def _thread_link(wiring: Wiring, conversation: Conversation) -> str | None:
+def thread_link(wiring: Wiring, conversation: Conversation) -> str | None:
+    # The thread's Slack link; None for a Telegram chat, which has no message links.
+    if conversation.source is ThreadSource.TELEGRAM:
+        return None
     return wiring.slack.permalink(conversation.slack_channel(), conversation.id)
 
 
@@ -869,7 +996,7 @@ def _hand_to_named_project(
         target=project,
         requester=requester,
         conversation=conversation,
-        open_reporter=lambda: wiring.reporter,
+        open_reporter=lambda: wiring.reporter_for(conversation),
     )
     hand_to_project(
         conversation=conversation,
@@ -877,10 +1004,10 @@ def _hand_to_named_project(
         text=task,
         requester=named_in.author,
         reply_in_slack=reply_in_slack,
-        thread_link=lambda: _thread_link(wiring, conversation),
+        thread_link=lambda: thread_link(wiring, conversation),
         terminal_host=wiring.terminal_host,
         thread_map=wiring.thread_map,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
         project_map_source=wiring.project_map_source,
     )
@@ -912,7 +1039,7 @@ def handoff(
     message of the person who asked for the work, their newest in the thread (else exit 28).
     Exit 40: pan cannot read the project map (herdrmap is unavailable); nothing was tied."""
     wiring = load_wiring()
-    conversation = Conversation.slack(thread, channel)
+    conversation = conversation_for(thread, channel)
     if item is not None:
         refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
         waiting = wiring.thread_map.get(conversation)
@@ -924,7 +1051,7 @@ def handoff(
             # Only the person who asked for the work may pick its stream.
             requester=waiting.requester if waiting is not None else None,
             conversation=conversation,
-            open_reporter=lambda: wiring.reporter,
+            open_reporter=lambda: wiring.reporter_for(conversation),
         )
     record = handoff_thread(
         conversation=conversation,
@@ -932,7 +1059,7 @@ def handoff(
         terminal_host=wiring.terminal_host,
         thread_map=wiring.thread_map,
         inbox_directory=wiring.inbox_directory,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
         project_map_source=wiring.project_map_source,
         note=note,
@@ -981,13 +1108,13 @@ def propose(
     if candidate and project_candidate:
         raise typer.BadParameter("pass --candidate or --project-candidate, not both")
     wiring = load_wiring()
-    conversation = Conversation.slack(thread, channel)
+    conversation = conversation_for(thread, channel)
     refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
     require_requesters_message(
         newest_drained_item(wiring.drained_log, item, conversation),
         requester=requester,
         conversation=conversation,
-        open_reporter=lambda: wiring.reporter,
+        open_reporter=lambda: wiring.reporter_for(conversation),
     )
     propose_sessions(
         conversation=conversation,
@@ -999,7 +1126,7 @@ def propose(
         project_addresses=project_candidate,
         terminal_host=wiring.terminal_host,
         confirmations=wiring.confirmations,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
         project_map_source=wiring.project_map_source,
     )
@@ -1028,23 +1155,23 @@ def confirm(
     if choice is not None and normalized_choice is None:
         raise typer.BadParameter("--choice must be yes, y or a number from 1 to 3")
     wiring = load_wiring()
+    conversation = conversation_for(thread, channel)
     if normalized_choice is None:
         cancel_confirmation(
-            conversation=Conversation.slack(thread, channel),
+            conversation=conversation,
             confirmations=wiring.confirmations,
-            reporter=wiring.reporter,
+            reporter=wiring.reporter_for(conversation),
         )
         return
-    conversation = Conversation.slack(thread, channel)
     confirm_session(
         conversation=conversation,
         choice=normalized_choice,
-        thread_link=lambda: _thread_link(wiring, conversation),
+        thread_link=lambda: thread_link(wiring, conversation),
         terminal_host=wiring.terminal_host,
         thread_map=wiring.thread_map,
         inbox_directory=wiring.inbox_directory,
         confirmations=wiring.confirmations,
-        reporter=wiring.reporter,
+        reporter=wiring.reporter_for(conversation),
         clock=wiring.clock,
         project_map_source=wiring.project_map_source,
     )
@@ -1068,7 +1195,7 @@ def relay(
     the request again) and hold the target as a whole word or phrase; otherwise nothing is sent
     and it exits 28. A thread from X exits 35."""
     wiring = load_wiring()
-    conversation = Conversation.slack(thread, channel)
+    conversation = conversation_for(thread, channel)
     refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
     require_named_target(
         newest_drained_item(wiring.drained_log, item, conversation),
@@ -1077,7 +1204,7 @@ def relay(
         target=target,
         requester=None,
         conversation=conversation,
-        open_reporter=lambda: wiring.reporter,
+        open_reporter=lambda: wiring.reporter_for(conversation),
     )
     terminal_host = wiring.terminal_host
     resolved = relay_to_session(terminal_host, target, message, terminal_host.list_terminals())
@@ -1115,11 +1242,12 @@ def stop(thread: str = typer.Option(..., "--thread")) -> None:
     the thread's status message says Stopped. Refuses for a session pan did not start: it only
     unties the thread and never stops it."""
     wiring = load_wiring()
+    conversation = conversation_for_id(wiring.thread_map, thread)
     stop_thread(
-        conversation=conversation_for_id(wiring.thread_map, thread),
+        conversation=conversation,
         thread_map=wiring.thread_map,
         terminal_host=wiring.terminal_host,
-        open_reporter=lambda: wiring.reporter,
+        open_reporter=lambda: wiring.reporter_for(conversation),
         clock=wiring.clock,
     )
     typer.echo(f"stopped {thread}")

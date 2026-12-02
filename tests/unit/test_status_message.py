@@ -16,7 +16,7 @@ from pan.backend.status_message import (
     publish_status,
     send_private_details,
 )
-from pan.core.errors import SlackPostError
+from pan.core.errors import CredentialsError, ReportError, SlackPostError, TelegramPostError
 from pan.core.events import AnswerReady, Event, PrivateDetails, StatusChanged
 from pan.core.models import (
     AgentStatus,
@@ -137,9 +137,12 @@ def test_publish_status_stores_nothing_when_the_message_was_edited() -> None:
     assert published is record
 
 
-def test_publish_status_never_raises_when_the_report_fails() -> None:
+@pytest.mark.parametrize("error_type", [SlackPostError, TelegramPostError, CredentialsError])
+def test_publish_status_never_raises_when_the_report_fails(
+    error_type: type[ReportError | CredentialsError],
+) -> None:
     reporter, thread_map = RecordingReporter(), RecordingThreadMap()
-    reporter.error = SlackPostError("down")
+    reporter.error = error_type("down")
     record = _record()
 
     published = _publish(reporter, thread_map, record)
@@ -267,11 +270,12 @@ def test_publish_status_warns_when_a_new_status_comes_back_without_an_id(
     assert thread_map.status_messages == []
 
 
+@pytest.mark.parametrize("error_type", [SlackPostError, TelegramPostError, CredentialsError])
 def test_send_private_details_logs_a_failure_and_never_raises(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, error_type: type[ReportError | CredentialsError]
 ) -> None:
     reporter = RecordingReporter()
-    reporter.error = SlackPostError("user_not_in_channel")
+    reporter.error = error_type("user_not_in_channel")
 
     warnings = _warnings_logged(
         caplog, lambda: send_private_details(reporter=reporter, record=_record())

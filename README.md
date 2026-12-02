@@ -15,7 +15,11 @@ questions and reports progress in its Plannotator Inbox thread, whose link only 
 more when you write `@pan check`, or when the request said "reply in slack" (its answer is then
 posted at every turn end). See [What Slack shows](#what-slack-shows).
 
-The gateway and watcher are the two always-on processes; everything else runs on demand.
+Telegram is a second way in: a direct message to your own pan bot works like a Slack thread, with
+a reply chain in place of the thread. See [Telegram](#telegram).
+
+The gateway and watcher are the two always-on processes (plus the Telegram gateway when Telegram
+is set up); everything else runs on demand.
 
 ## Requirements
 
@@ -130,6 +134,85 @@ pan logs one warning line saying why and carries on as if there were no projects
   project chosen refuse with exit 40 and an error that says herdrmap is unavailable and why;
   nothing is sent, asked or tied, and an open question stays as it is.
 
+## Telegram
+
+Telegram is optional. It runs as its own always-on process, `pan telegram-gateway` (launchd agent
+`com.pan.telegram`), next to the Slack gateway, so either can restart without the other and a
+Telegram-only setup needs no Slack tokens. pan accepts messages only from one Telegram user, the
+owner, in their private chat with pan's bot.
+
+### Set it up
+
+1. In Telegram, open @BotFather, send `/newbot`, give it a name and a username ending in `bot`, and
+   copy the token it gives you. Make a bot for pan alone: only one process may read a bot's
+   messages. Optionally use `/setjoingroups` to keep it out of groups (pan ignores groups anyway).
+2. Store the token (hidden prompt). It goes into `~/.pan/credentials.json` at mode `0600`, next to
+   the Slack tokens, which are kept:
+
+       pan config set-telegram-token
+
+3. Find your numeric Telegram user id: send the bot any message, then run
+
+       pan telegram whoami
+
+   It reads the bot's waiting messages once and prints only the ids of the people who sent them;
+   it accepts none of them (the gateway still gets them all later). Run it before the gateway is
+   running, since only one process may read the bot's messages.
+4. Add your id to `~/.config/pan/config.json`:
+
+   ```json
+   "telegram": { "owner_user_id": 123456789 }
+   ```
+
+5. Run `pan service install`; `pan service status` then shows `com.pan.telegram` loaded. Without
+   the `telegram` key or the token, `pan service install` leaves the Telegram agent out, says why
+   in one line, and removes one left from an earlier install. The same holds for the Slack
+   gateway without the Slack tokens, so a Telegram-only setup installs no Slack agent.
+
+### What it does
+
+- Your first message to the bot starts a request: pan adds an eyes reaction and the orchestrator
+  handles it as it would a Slack mention. The request is that first message; pan's status message
+  is sent as a reply to it and edited in place as the session works, waits and finishes.
+- A plain message (not a reply) continues your latest request, like a follow-up in a Slack
+  thread: "check", "done", "yes" to pan's question, a new instruction. After `done`, your next
+  message starts a new request.
+- `new: <text>` starts a new request (as `@pan new:` does in Slack), even while another is going.
+- Swipe-reply to any message of an older request (pan's status, an answer, or one of your own) to
+  reach that request instead. A reply to a message pan no longer knows (older than 30 days) starts
+  a new request.
+- Answers come only when you ask, as in Slack: `check`, or "reply here" in the request.
+- `help`, `/help` and `/start` get the help text at once, from the gateway itself.
+- Type commands without `@pan` (every message in the chat is to pan): `done --discard`, `check`.
+  A leading `@pan` or `@<bot username>` is ignored, so `@pan done --discard` works too, and pan's
+  own replies write commands the way you type them here, for example `send "done --discard"`.
+- A photo or a file (up to 20 MB) is downloaded to `~/.pan/attachments/<request>/` (folder
+  mode 0700, file mode 0600, the file's own name made safe, or `photo-<message id>.jpg`), and the
+  orchestrator gets your caption followed by one `Attached file: <path>` line, so the session can
+  open it. A larger file gets "That file is over 20 MB; send a link instead.", and a failed download
+  "I couldn't download that file; please send it again."; neither reaches pan. An album is taken as
+  separate messages, one per photo or file. `pan done` deletes the request's attachments (but only
+  unties a session pan did not start, which may still use them); `pan stop` and `forget` keep
+  them; a folder older than 30 days is deleted when the Telegram gateway starts and every 6 hours
+  after, unless its request is still tied to a running session.
+- A voice note, audio, video, video note or sticker gets one reply: "Voice notes and videos aren't
+  supported yet; send text, a photo or a file." Other messages (locations, polls) are ignored.
+- Messages from anyone else, and any group chat, are dropped without a reply.
+- Messages sent while the Mac was asleep or off arrive when the gateway is back (Telegram keeps
+  them for 24 hours).
+- Everything is plain text: names and text from you or a session are shown as typed, and long
+  messages are split under Telegram's limit (4096, counted as Telegram counts). Local paths are
+  cut to their last part, as in Slack, except in the
+  private details and the sessions list: the chat is already private to you. A private chat has
+  no message links, so the sessions list has none.
+
+The orchestrator passes the chat as `--channel tg:<chat id>` to the same commands it uses for Slack;
+`tg:` is how pan tells a Telegram chat from a Slack channel. Bot API request URLs, file download
+URLs included, carry the token, so pan keeps the `httpx` and `telegram` loggers at WARNING, cuts
+the token out of anything they print, and logs only an error's type; a rejected token stops the
+gateway with exit 44 and "polling failed: InvalidToken". Attachments are logged by kind and size
+only.
+
 ## Start the orchestrator
 
     pan up
@@ -149,7 +232,11 @@ orchestrator reads the branch's skill again before it drains.
 ## Run always-on (launchd)
 
 Two LaunchAgents keep the gateway and watcher up across sleep/wake, each `KeepAlive=true` and
-`RunAtLoad=true`. A third (`com.pan.up`) runs `pan up` once at login and is retried by launchd only
+`RunAtLoad=true` (three with the Telegram gateway, `com.pan.telegram`, installed only when the
+config has `telegram` and the Telegram token is saved). A gateway whose tokens are missing is not
+installed (it would only restart forever): `pan service install` prints one line saying which and
+why, and removes one left from an earlier install. A config file that exists but cannot be read
+fails the install with exit 11 and changes nothing. A third (`com.pan.up`) runs `pan up` once at login and is retried by launchd only
 if it fails (for example while the hc core is not reachable yet). Install all three, so pan starts by
 itself after a login or reboot:
 
@@ -160,7 +247,7 @@ itself after a login or reboot:
 `install` fills each template with your home directory and the absolute path of the `pan` on your
 `PATH` (falling back to `~/.local/bin/pan`, where `uv tool install` puts it), creates `~/.pan/logs`
 for the agents' output (`<name>.out.log`, `<name>.err.log`), and loads the agents with `launchctl
-bootstrap gui/<uid>` in the order gateway, watcher, up. Running it again reinstalls (each loaded
+bootstrap gui/<uid>` in the order gateway, telegram (when configured), watcher, up. Running it again reinstalls (each loaded
 agent is booted out first), so run it again after moving the `pan` install. The plists set `PATH` to
 include `~/.local/bin`, where the herdr-core installer puts `hc`, since launchd's default `PATH` does
 not.
@@ -194,17 +281,20 @@ lid open, or expect the machine to sleep.
 | Command | What it does |
 | --- | --- |
 | `pan gateway` | Run the always-on Bolt Socket Mode gateway (blocking). |
+| `pan telegram-gateway` | Run the always-on Telegram gateway: long polling for the owner's messages to pan's bot (blocking). Exit 11 without the config's `telegram` section, 12 without the bot token. |
+| `pan telegram whoami` | Print the user ids that sent pan's bot a message, for `telegram.owner_user_id`. Accepts none of the messages. |
 | `pan watcher` | Run the inbox watcher that nudges the orchestrator (blocking). Every 15 seconds it also checks threads handed to a project (`pan send --project`) and says once in each whose orchestrator ended its turn without picking a stream. |
-| `pan service install\|uninstall\|status` | Install and load, remove, or inspect the gateway, watcher and up LaunchAgents (macOS). |
-| `pan config set-token` | Write `~/.pan/credentials.json` at mode 0600 (prompts). |
-| `pan config show` | Print the resolved config, credentials masked. |
+| `pan service install\|uninstall\|status` | Install and load, remove, or inspect the gateway, telegram, watcher and up LaunchAgents (macOS). A gateway without its tokens (Telegram also without its config) is not installed, with one line saying why. |
+| `pan config set-token` | Write the Slack tokens into `~/.pan/credentials.json` at mode 0600 (prompts), keeping the Telegram token. |
+| `pan config set-telegram-token` | Write the Telegram bot token into the same file (hidden prompt), keeping the Slack tokens. |
+| `pan config show` | Print the resolved config, credentials masked, and whether the Telegram token is set. |
 | `pan inbox drain --json` | Atomically drain the inbox, emitting each item (with `mentioned`: false for a reply without `@pan`) with its cleaned text (mention, client signature and phone punctuation removed), its thread's tie and pan's open `pan propose` question in the thread. A reply from the requester after the question marks it answered and records its text, which `pan confirm --choice` needs. Every drained item is also kept for 24 hours (at most 1000) in `~/.pan/drained.jsonl`, so `--item` can find what the person typed. |
 | `pan up` | Start the orchestrator if needed, mark lost workers failed, wake it (idempotent). |
 | `pan spawn --thread … --task … --channel … [--thread-reply]` | Create worktree + hc terminal + worker; tie the thread to it; post the thread's status message and send the Inbox thread to the requester only. With `--thread-reply` (the message was a reply inside a Slack thread) the brief names the channel and thread ts and tells the session to read the whole thread first with its own Slack read-thread tool (`slack_read_thread`), only to read. |
 | `pan reopen --thread … --task … [--item …] [--reply-in-slack]` | Reopen a finished or lost worker in its worktree, continuing its conversation; the thread's status message says Working again. `--reply-in-slack` switches the thread to posting answers in Slack. A thread from X (its record, or the `--item` pan drained) exits 35. |
 | `pan threads get --thread …` | Print a thread's `ThreadRecord` as JSON. |
 | `pan threads set --thread … --status …` | Set a thread's `ThreadRecord` status. |
-| `pan slack-post --thread … --channel … --text …` | Post to a thread through the single Slack egress. |
+| `pan post --thread … --channel … --text …` | Post in the thread (Slack) or chat (`--channel tg:<chat id>`, Telegram), in parts when long, through that source's single egress. `pan slack-post` is kept as a hidden alias. |
 | `pan share <url> [--note <text>]` / `pan share --stdin` | Post "Shared from phone: <url>" (with the note quoted under it) as a new message in the `share` channel, queue it as the `share` author's `@pan` request in that message's thread (the same inbox item the gateway writes for a mention; replies there need `@pan` until pan ties the thread to a session), and print the thread's link (its channel and ts when Slack gives no link). With `--stdin` the first non-blank line is the URL and the rest the note (at most 8 KiB in all). The URL must be one `https://` link with a host, at most 2000 characters, with no spaces and none of `<`, `>`, `|`, `` ` ``, `[` or `]`; the note at most 2000. Exit 41: no usable link; 42: no `share` section in the config; 10: the author is not allowed in that channel. Nothing is posted or queued on any of them. Exit 43: the message was posted but the request could not be queued; pan says in the thread "I couldn't queue this request. Mention @pan in this thread to try again." and still prints the thread's link. See [Sharing from an iPhone](#sharing-from-an-iphone). |
 | `pan status --thread …` | Report a worker's live status (from its hc terminal). |
 | `pan sessions [--json] [--show <address,…> --thread … --channel … --requester …]` | List every live hc terminal with the last thing each was asked, marking pan-owned ones and status drift. With `--show` and the three thread options, send the requester alone the sessions at those addresses (the orchestrator's pick, in its order, at most 5), each with its state and a link to its thread. Each session's project, role, branch and goal come from herdrmap; when it is unavailable every session is listed as standalone, after one warning line. Exit 32: the private message failed, and nothing was posted. |
@@ -267,7 +357,8 @@ not waiting for a project's orchestrator to pick a stream, 38 no live agent sess
 given to `pan handoff`, 39 that session is not in the thread's project, 40 pan cannot read the
 project map (herdrmap is unavailable; see [Project map](#project-map-herdrmap)), 41 `pan share` got
 no usable https link (or a note too long), 42 the config has no `share` section, 43 `pan share`
-posted the link but could not queue the request (the thread's link is still printed).
+posted the link but could not queue the request (the thread's link is still printed), 44 Telegram
+send, edit or read failed.
 
 ## What to say in Slack
 

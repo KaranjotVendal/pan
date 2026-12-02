@@ -18,6 +18,9 @@ _INFRA_COMMANDS = (
     "threads",
     "spawn",
     "slack-post",
+    "post",
+    "telegram-gateway",
+    "telegram",
 )
 # Rich's box-drawing frame is exactly what must NOT reach a Slack code block.
 _BOX_DRAWING = ("╭", "╮", "│", "╰", "╯", "─")

@@ -4,13 +4,13 @@ from collections.abc import Callable
 
 from pan.backend.delivery import deliver_when_ready, session_name
 from pan.backend.sessions import joins_terminal
-from pan.backend.spawn import upgraded_reply_mode
+from pan.backend.spawn import source_name, upgraded_reply_mode
 from pan.backend.status_message import publish_status
 from pan.core.errors import (
     CredentialsError,
     NoExactMatchError,
     NotAwaitingHandoffError,
-    SlackPostError,
+    ReportError,
     TerminalGoneError,
 )
 from pan.core.events import SessionNotice, SessionNoticeReason, ThreadNotice, ThreadNoticeReason
@@ -45,15 +45,16 @@ logger = initialise_logger(__name__)
 # that ties the thread to the stream the orchestrator picks, filled in but for the stream. Kept
 # short and plain, since the orchestrator may be any agent (Claude, pi).
 HANDOFF_HEADER = (
-    "From Slack via pan, for the {project} project. Pick the stream that should do this task "
+    "From {source} via pan, for the {project} project. Pick the stream that should do this task "
     "(or start one), then run: pan handoff --thread {thread} --channel {channel} --to <stream> "
     "(<stream> is that stream's name or address; add --note '<text>' for instructions of your "
     "own). pan passes the task and the thread to that stream. Don't do the task yourself "
     "unless you hand it to yourself (--to <your own name>). Until then nothing you write "
-    "reaches Slack."
+    "reaches {source}."
 )
 HANDOFF_THREAD_LINK_LINE = "\nSlack thread: {thread_link}"
-# Looks up the thread's Slack link only once a project is found (one Slack call).
+# Looks up the thread's Slack link only once a project is found (one Slack call); a Telegram
+# chat has no message links, so its lookup gives None and the line is left out.
 ThreadLinkLookup = Callable[[], str | None]
 # hc reports these for an agent whose turn has ended.
 _TURN_ENDED_STATUSES = frozenset({AgentStatus.IDLE, AgentStatus.DONE})
@@ -63,7 +64,10 @@ def handoff_text(
     conversation: Conversation, project: str, task: str, thread_link: str | None
 ) -> str:
     header = HANDOFF_HEADER.format(
-        project=project, thread=conversation.id, channel=conversation.slack_channel()
+        source=source_name(conversation.source),
+        project=project,
+        thread=conversation.id,
+        channel=conversation.slack_channel(),
     )
     if thread_link:
         header += HANDOFF_THREAD_LINK_LINE.format(thread_link=thread_link)
@@ -368,7 +372,7 @@ def nudge_unhanded_threads(
             ):
                 continue
             _post_no_stream_notice(record, thread_map, open_reporter)
-        except (CredentialsError, SlackPostError) as e:
+        except (CredentialsError, ReportError) as e:
             logger.warning(
                 f"could not post to a waiting thread conversation={record.conversation.key}: "
                 f"{type(e).__name__}"
@@ -387,7 +391,7 @@ def _post_no_stream_notice(
         open_reporter().report(
             record.conversation, ThreadNotice(reason=ThreadNoticeReason.NO_STREAM_PICKED)
         )
-    except CredentialsError, SlackPostError:
+    except CredentialsError, ReportError:
         thread_map.mark_handoff_nudged(
             record.conversation, session_name=record.terminal_name, nudged=False
         )

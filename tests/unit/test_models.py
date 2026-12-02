@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from pan.core.errors import SlackPostError
+from pan.core.errors import SlackPostError, TelegramPostError
 from pan.core.models import (
     Conversation,
     InboxItem,
     PanConfig,
     SlackConfig,
+    TelegramConfig,
     ThreadRecord,
     ThreadSource,
     UserPolicy,
@@ -158,3 +159,52 @@ def test_user_policy_defaults_are_permissive_wildcards() -> None:
 
 def test_slack_config_defaults_socket_mode_on() -> None:
     assert SlackConfig().socket_mode is True
+
+
+@pytest.mark.parametrize(
+    "place, expected",
+    [
+        ("tg:4242", Conversation(source=ThreadSource.TELEGRAM, id="17", place="tg:4242")),
+        ("C0001", Conversation(source=ThreadSource.SLACK, id="17", place="C0001")),
+        ("D0001", Conversation(source=ThreadSource.SLACK, id="17", place="D0001")),
+    ],
+    ids=["telegram-prefix", "slack-channel", "slack-dm"],
+)
+def test_conversation_for_place_reads_the_source_from_the_place(
+    place: str, expected: Conversation
+) -> None:
+    assert Conversation.for_place("17", place) == expected
+
+
+def test_conversation_telegram_puts_the_chat_in_the_place() -> None:
+    conversation = Conversation.telegram("17", 4242)
+
+    assert conversation == Conversation(source=ThreadSource.TELEGRAM, id="17", place="tg:4242")
+    assert conversation.telegram_chat_id() == 4242
+    assert conversation.key == "telegram:17"
+
+
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        Conversation(source=ThreadSource.TELEGRAM, id="17"),
+        Conversation(source=ThreadSource.TELEGRAM, id="17", place="C0001"),
+        Conversation(source=ThreadSource.TELEGRAM, id="17", place="tg:not-a-number"),
+        Conversation.slack("17", "C0001"),
+    ],
+    ids=["no-place", "slack-place", "bad-chat-id", "slack-conversation"],
+)
+def test_conversation_telegram_chat_id_needs_a_telegram_place(conversation: Conversation) -> None:
+    with pytest.raises(TelegramPostError):
+        conversation.telegram_chat_id()
+
+
+def test_pan_config_has_no_telegram_unless_configured() -> None:
+    raw = {
+        "orchestrator": {"cwd": "/tmp/pan", "worktree_base": "/tmp/wt"},
+        "paths": {"inbox": "/tmp/i", "threads": "/tmp/t.json", "credentials": "/tmp/c.json"},
+    }
+
+    assert PanConfig.model_validate(raw).telegram is None
+    configured = PanConfig.model_validate({**raw, "telegram": {"owner_user_id": 1234}})
+    assert configured.telegram == TelegramConfig(owner_user_id=1234)

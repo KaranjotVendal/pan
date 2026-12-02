@@ -13,9 +13,10 @@ from pan.backend.sessions import (
     session_record_for,
 )
 from pan.backend.spawn import (
-    RELAYED_FOLLOW_UP_SENTENCE,
     inbox_thread_name,
-    slack_reply_sentence,
+    relayed_follow_up_sentence,
+    reply_sentence,
+    source_name,
     upgraded_reply_mode,
 )
 from pan.backend.status_message import (
@@ -60,14 +61,17 @@ from pan.core.models import (
     Terminal,
     TerminalState,
     ThreadRecord,
+    ThreadSource,
     WorkerStatus,
     WorktreeStatus,
 )
 from pan.core.seams import (
+    AttachmentStore,
     Clock,
     GitWorktreeAdapter,
     InboxDirectory,
     OpenReporter,
+    ReplyIndex,
     Reporter,
     TerminalHost,
     ThreadMap,
@@ -83,37 +87,43 @@ from pan.utils.text import status_label
 
 logger = initialise_logger(__name__)
 
-# The line on top of text typed into a session from Slack (see from_slack_text), when pan
-# knows the session's Inbox thread.
-FROM_SLACK_HEADER = (
-    "From Slack via pan. Put questions and progress in the Plannotator Inbox thread named "
-    '"{inbox_thread_name}". {slack_reply_sentence} {relayed_follow_up_sentence}'
+# The line on top of text typed into a session from Slack or Telegram (see from_source_text),
+# when pan knows the session's Inbox thread.
+FROM_SOURCE_HEADER = (
+    "From {source} via pan. Put questions and progress in the Plannotator Inbox thread named "
+    '"{inbox_thread_name}". {reply_sentence} {relayed_follow_up_sentence}'
 )
 # The same line for a session pan did not start and whose Inbox thread pan does not know yet:
 # it may already report this work in a thread of its own.
-FROM_SLACK_EXISTING_OR_NEW_THREAD_HEADER = (
-    "From Slack via pan. Put questions and progress in your existing Plannotator Inbox thread "
+FROM_SOURCE_EXISTING_OR_NEW_THREAD_HEADER = (
+    "From {source} via pan. Put questions and progress in your existing Plannotator Inbox thread "
     'for this work if you already have one; otherwise start one named "{inbox_thread_name}". '
-    "{slack_reply_sentence} {relayed_follow_up_sentence}"
+    "{reply_sentence} {relayed_follow_up_sentence}"
 )
 # A screen line made only of box-drawing characters (Claude Code's dividers and banner frame),
 # ASCII rule characters and whitespace carries nothing worth posting.
 _DIVIDER_LINE = re.compile(r"[\s\u2500-\u259f\-=_]*")
 
 
-def from_slack_text(
-    inbox_thread: str, text: str, reply_mode: ReplyMode, *, thread_known: bool = True
+def from_source_text(
+    source: ThreadSource,
+    inbox_thread: str,
+    text: str,
+    reply_mode: ReplyMode,
+    *,
+    thread_known: bool = True,
 ) -> str:
-    # The text typed into a session, under one line saying where it came from, which Inbox
-    # thread to report in and who replies in Slack. When pan does not know the session's
-    # thread, the line says to keep using its existing one, else to start `inbox_thread`. The
-    # brief's task marker separates them, so `pan sessions` shows only the task as the
-    # session's last ask.
-    template = FROM_SLACK_HEADER if thread_known else FROM_SLACK_EXISTING_OR_NEW_THREAD_HEADER
+    # The text typed into a session, under one line saying where it came from (Slack,
+    # Telegram), which Inbox thread to report in and who replies there. When pan does not know
+    # the session's thread, the line says to keep using its existing one, else to start
+    # `inbox_thread`. The brief's task marker separates them, so `pan sessions` shows only the
+    # task as the session's last ask.
+    template = FROM_SOURCE_HEADER if thread_known else FROM_SOURCE_EXISTING_OR_NEW_THREAD_HEADER
     header = template.format(
+        source=source_name(source),
         inbox_thread_name=inbox_thread,
-        slack_reply_sentence=slack_reply_sentence(reply_mode),
-        relayed_follow_up_sentence=RELAYED_FOLLOW_UP_SENTENCE,
+        reply_sentence=reply_sentence(reply_mode, source),
+        relayed_follow_up_sentence=relayed_follow_up_sentence(source),
     )
     return f"{header}{WORKER_BRIEF_TASK_MARKER}{text}"
 
@@ -175,7 +185,7 @@ def send_to_session(
     # `pan send --to <selector>`: send the task to the live session the selector names exactly
     # (address, name, or Herdr label or space; see resolve_target), pan's own or a desk
     # session, and tie the thread to it (the session's previous thread is untied). The task
-    # goes under the "from Slack" line naming its Inbox thread. With no exact match, or a label
+    # goes under the "From Slack" (or Telegram) line naming its Inbox thread. With no exact match, or a label
     # several sessions share, nothing is sent or posted: NoExactMatchError tells the
     # orchestrator to propose a session for the person to confirm (`pan propose`). A busy
     # session or one waiting on a prompt is reported as not delivered and raises, with nothing
@@ -227,7 +237,9 @@ def send_to_session(
     deliver_when_ready(
         terminal_host,
         target,
-        from_slack_text(inbox_thread, text, reply_mode, thread_known=thread_known),
+        from_source_text(
+            conversation.source, inbox_thread, text, reply_mode, thread_known=thread_known
+        ),
         reporter=reporter,
         conversation=conversation,
         retry_choice=retry_choice,
@@ -315,7 +327,7 @@ def follow_up_to_session(
     reply_in_slack: bool = False,
 ) -> ThreadRecord:
     # A follow-up in a tied thread goes to the tied session, with the same busy and blocked
-    # refusals as a send to a named session. A desk session gets the "from Slack" line;
+    # refusals as a send to a named session. A desk session gets the "From Slack" (or Telegram) line;
     # pan's own sessions already know their Inbox thread from their brief. When the session
     # has ended: for pan's own, nothing is posted and TerminalGoneError tells the caller to
     # reopen it; a desk session is never reopened, so pan says it ended.
@@ -356,8 +368,12 @@ def follow_up_to_session(
     typed = text
     if not record.started_by_pan:
         inbox_thread = record.inbox_thread_name or inbox_thread_name(record.terminal_name, text)
-        typed = from_slack_text(
-            inbox_thread, text, reply_mode, thread_known=inbox_thread_known(record)
+        typed = from_source_text(
+            conversation.source,
+            inbox_thread,
+            text,
+            reply_mode,
+            thread_known=inbox_thread_known(record),
         )
     deliver_when_ready(terminal_host, terminal, typed, reporter=reporter, conversation=conversation)
     if reply_mode is not record.reply_mode:
@@ -766,6 +782,27 @@ def _remove_worktree_and_branch(
     return worktree_removed, branch_deleted
 
 
+def _end_request(
+    attachments: AttachmentStore | None, reply_index: ReplyIndex, conversation: Conversation
+) -> None:
+    # Best effort, once `done` has finished with the thread: the request's files are deleted
+    # (with `attachments`; a folder left behind is pruned later), and the request is no longer
+    # its chat's latest, so the chat's next plain message starts a new one.
+    if attachments is not None:
+        try:
+            attachments.remove(conversation)
+        except OSError as e:
+            logger.warning(
+                f"attachments not removed conversation={conversation.key}: {type(e).__name__}"
+            )
+    try:
+        reply_index.forget_latest(conversation)
+    except OSError as e:
+        logger.warning(
+            f"latest request not cleared conversation={conversation.key}: {type(e).__name__}"
+        )
+
+
 def done_thread(
     *,
     conversation: Conversation,
@@ -777,8 +814,13 @@ def done_thread(
     git: GitWorktreeAdapter,
     reporter: Reporter,
     clock: Clock,
+    attachments: AttachmentStore,
+    reply_index: ReplyIndex,
 ) -> None:
-    # `done`: close the thread's tied session. A session pan did not start is only untied.
+    # `done`: close the thread's tied session. Once the thread is closed, or has no session,
+    # the files the person sent in it are deleted from `attachments`; a session pan did not
+    # start may still use them, so they are left to the prune. In every case the request
+    # stops being its chat's latest (reply_index). A session pan did not start is only untied.
     # For pan's own, nothing is closed while it is working or waiting on a prompt, or while
     # closing it would lose work (uncommitted files, or branch commits not pushed or merged),
     # unless `discard`. Otherwise its terminal is removed (when it still exists), then its
@@ -788,6 +830,7 @@ def done_thread(
     record = thread_map.get(conversation)
     if record is None or not record.tied:
         reporter.report(conversation, ThreadNotice(reason=ThreadNoticeReason.NO_SESSION))
+        _end_request(attachments, reply_index, conversation)
         return
     name = record.terminal_name
 
@@ -797,6 +840,7 @@ def done_thread(
             conversation,
             SessionNotice(reason=SessionNoticeReason.DESK_SESSION_UNTIED, session_name=name),
         )
+        _end_request(None, reply_index, conversation)
         logger.info(f"done untied desk session={name} conversation={conversation.key}")
         return
 
@@ -832,6 +876,7 @@ def done_thread(
 
     thread_map.update_status(conversation, WorkerStatus.DONE, session_name=name)
     thread_map.untie(conversation)
+    _end_request(attachments, reply_index, conversation)
     publish_status(
         reporter=reporter,
         thread_map=thread_map,

@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from pan.core.events import PrivateDetails, SessionsListed, StatusChanged
+from pan.frontend.slack_render import (
+    PLAIN_MARKUP,
+    LineEvent,
+    elapsed_text,
+    handoff_line,
+    line_text,
+    private_details_text,
+    render_sessions_for_slack,
+    status_text,
+)
+from pan.utils.config import TELEGRAM_MESSAGE_PART_MAX_LENGTH
+from pan.utils.text import status_label
+
+# What pan's messages in a Telegram chat say, from the events the backend reports. Plain text
+# only (pan sends with no parse mode, so no escaping can break a send): the wording is
+# slack_render's, rendered with PLAIN_MARKUP, so text from the person or a session is shown as
+# typed and a command to type has no "@pan" (every message in the chat is to pan). Everything
+# here is pure.
+
+# The one reply to a voice note, audio, video, video note or sticker.
+UNSUPPORTED_MEDIA_REPLY = (
+    "Voice notes and videos aren't supported yet; send text, a photo or a file."
+)
+# The replies to a photo or file pan does not take: too big, or the download failed.
+OVERSIZE_REPLY = "That file is over 20 MB; send a link instead."
+DOWNLOAD_FAILED_REPLY = "I couldn't download that file; please send it again."
+# The line each downloaded file adds to the inbox item, after the caption.
+ATTACHED_FILE_LINE = "Attached file: {path}"
+
+
+def _clock_time(moment: datetime) -> str:
+    return f"{moment.astimezone(UTC):%H:%M} UTC"
+
+
+def status_message_text(status: StatusChanged) -> str:
+    # pan's one status message: the state and task, what a waiting session waits for, where a
+    # handed-on thread's work went, then the session, elapsed and updated time.
+    lines = [status_text(status.state, status.label)]
+    if status.detail:
+        lines.append(status_label(status.detail))
+    handed_line = handoff_line(
+        status.session_name,
+        status.project,
+        awaiting_handoff=status.awaiting_handoff,
+        escape=PLAIN_MARKUP.escape,
+    )
+    if handed_line is not None:
+        lines.append(handed_line)
+    context = [status.session_name]
+    if status.task_started_at is not None:
+        elapsed = elapsed_text(status.updated_at - status.task_started_at)
+        if elapsed is not None:
+            context.append(f"{elapsed} elapsed")
+    context.append(f"updated {_clock_time(status.updated_at)}")
+    if status.replies_in_thread:
+        context.append("answers posted here")
+    lines.append(" · ".join(context))
+    return "\n".join(lines)
+
+
+def screen_message_text(screen: str) -> str:
+    return f"Screen text (no transcript yet):\n{screen}"
+
+
+def line_message_text(event: LineEvent) -> str:
+    return line_text(event, PLAIN_MARKUP)
+
+
+def private_details_message_text(details: PrivateDetails) -> str:
+    return private_details_text(details, PLAIN_MARKUP)
+
+
+def sessions_message_text(listed: SessionsListed) -> str:
+    # A private chat has no message links, so no session is linked to its thread.
+    return render_sessions_for_slack(
+        listed.sessions, {}, any_running=listed.any_running, markup=PLAIN_MARKUP
+    )
+
+
+def telegram_length(text: str) -> int:
+    # Telegram counts a message's length in UTF-16 code units: a character outside the Basic
+    # Multilingual Plane (most emoji) counts twice.
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _cut_line(line: str, max_length: int) -> list[str]:
+    # A line longer than a part, cut into pieces that fit, never inside a character.
+    pieces: list[str] = []
+    piece: list[str] = []
+    piece_length = 0
+    for character in line:
+        character_length = telegram_length(character)
+        if piece and piece_length + character_length > max_length:
+            pieces.append("".join(piece))
+            piece, piece_length = [], 0
+        piece.append(character)
+        piece_length += character_length
+    pieces.append("".join(piece))
+    return pieces
+
+
+def split_for_telegram(text: str, max_length: int = TELEGRAM_MESSAGE_PART_MAX_LENGTH) -> list[str]:
+    # A long message as parts of at most max_length (Telegram's count), split at line breaks
+    # where possible. Plain text has no code fences to keep balanced, so none is added.
+    if telegram_length(text) <= max_length:
+        return [text]
+    parts: list[str] = []
+    current_lines: list[str] = []
+    current_length = 0
+    for line in text.split("\n"):
+        for piece in _cut_line(line, max_length):
+            piece_length = telegram_length(piece)
+            if current_lines and current_length + 1 + piece_length > max_length:
+                parts.append("\n".join(current_lines))
+                current_lines, current_length = [], 0
+            current_length += piece_length + (1 if current_lines else 0)
+            current_lines.append(piece)
+    if current_lines:
+        parts.append("\n".join(current_lines))
+    return parts
+
+
+def message_parts(text: str) -> list[str]:
+    # A long message as several, each labelled "(k/n)" when there is more than one, each under
+    # Telegram's length limit.
+    parts = split_for_telegram(text)
+    if len(parts) == 1:
+        return parts
+    return [f"({index}/{len(parts)})\n{part}" for index, part in enumerate(parts, start=1)]

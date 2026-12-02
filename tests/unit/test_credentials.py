@@ -3,18 +3,24 @@ from __future__ import annotations
 import json
 import logging
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
 
 from pan.core.errors import CredentialsError
-from pan.core.models import SlackCredentials
-from pan.utils.credentials import load_credentials, save_credentials
+from pan.core.models import SlackCredentials, TelegramCredentials
+from pan.utils.credentials import (
+    load_credentials,
+    load_telegram_credentials,
+    save_credentials,
+    save_telegram_credentials,
+)
 
 FAKE_BOT_TOKEN = "xoxb-fake-bot-000000-abcdef"
 FAKE_APP_TOKEN = "xapp-fake-app-111111-uvwxyz"
+FAKE_TELEGRAM_TOKEN = "000000:fake-telegram-token"
 
 
 def _fake_credentials() -> SlackCredentials:
@@ -116,3 +122,63 @@ def test_mode_0600_does_not_warn(tmp_path: Path, caplog: pytest.LogCaptureFixtur
         load_credentials(credentials_path)
 
     assert not any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+def _fake_telegram_credentials() -> TelegramCredentials:
+    return TelegramCredentials(bot_token=SecretStr(FAKE_TELEGRAM_TOKEN))
+
+
+def _save_slack(path: Path) -> None:
+    save_credentials(_fake_credentials(), path)
+
+
+def _save_telegram(path: Path) -> None:
+    save_telegram_credentials(_fake_telegram_credentials(), path)
+
+
+@pytest.mark.parametrize(
+    "first_save, second_save",
+    [(_save_slack, _save_telegram), (_save_telegram, _save_slack)],
+    ids=["telegram-after-slack", "slack-after-telegram"],
+)
+def test_saving_one_token_keeps_the_others(
+    tmp_path: Path,
+    first_save: Callable[[Path], None],
+    second_save: Callable[[Path], None],
+) -> None:
+    credentials_path = tmp_path / "credentials.json"
+
+    first_save(credentials_path)
+    second_save(credentials_path)
+
+    slack = load_credentials(credentials_path)
+    assert slack.bot_token.get_secret_value() == FAKE_BOT_TOKEN
+    assert slack.app_token.get_secret_value() == FAKE_APP_TOKEN
+    telegram = load_telegram_credentials(credentials_path)
+    assert telegram.bot_token.get_secret_value() == FAKE_TELEGRAM_TOKEN
+    assert stat.S_IMODE(credentials_path.stat().st_mode) == 0o600
+
+
+def test_saving_over_an_unreadable_file_starts_it_afresh(tmp_path: Path) -> None:
+    credentials_path = tmp_path / "credentials.json"
+    credentials_path.write_text("{ not json")
+
+    _save_telegram(credentials_path)
+
+    assert json.loads(credentials_path.read_text()) == {"telegram_bot_token": FAKE_TELEGRAM_TOKEN}
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [None, "{ not json", json.dumps({"bot_token": FAKE_BOT_TOKEN, "app_token": FAKE_APP_TOKEN})],
+    ids=["missing-file", "malformed", "slack-only"],
+)
+def test_telegram_credentials_raise_when_the_token_is_not_set(
+    tmp_path: Path, contents: str | None
+) -> None:
+    credentials_path = tmp_path / "credentials.json"
+    if contents is not None:
+        credentials_path.write_text(contents)
+
+    with pytest.raises(CredentialsError):
+        load_telegram_credentials(credentials_path)

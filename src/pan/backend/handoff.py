@@ -37,7 +37,7 @@ HANDED_THREAD_LINK_LINE = "\n\nSlack thread: {thread_link}"
 
 def handed_task_text(handoff: ProjectHandoff, note: str | None) -> str:
     # The task the person asked for, the orchestrator's note and the thread's link: the body
-    # `pan handoff` sends to the stream, under the usual "from Slack" line (send_to_session).
+    # `pan handoff` sends to the stream, under the usual "From Slack" (or Telegram) line (send_to_session).
     text = handoff.task or ""
     if note:
         text += HANDOFF_NOTE_SECTION.format(project=handoff.project, note=note)
@@ -117,7 +117,7 @@ def handoff_thread(
 ) -> ThreadRecord:
     # `pan handoff --to <selector>`: the project's orchestrator picked the stream for the
     # thread waiting for it. The stream gets the task exactly as a `to <name>` send gives it
-    # (send_to_session: the "from Slack" line, the busy and prompt refusals, the tie, the
+    # (send_to_session: the "From Slack" (or Telegram) line, the busy and prompt refusals, the tie, the
     # status message and the private details), with `note` and the thread's link under the
     # task; its status message then says where the work went. When the orchestrator keeps the
     # work itself nothing is typed. Refused, with nothing typed, tied or posted, when the thread

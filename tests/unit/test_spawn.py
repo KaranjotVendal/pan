@@ -11,9 +11,9 @@ from reporter_fakes import RecordingReporter
 from terminal_host_fakes import FakeTerminalHost, make_terminal
 
 from pan.backend.spawn import (
-    RELAYED_FOLLOW_UP_SENTENCE,
     ClaudeLauncher,
     inbox_thread_name,
+    relayed_follow_up_sentence,
     reopen_worker,
     slack_thread_paragraph,
     spawn_worker,
@@ -617,7 +617,9 @@ def test_worker_brief_says_who_replies_in_slack(
 
     preamble, task = brief.split("\n\nTask:\n")
     assert task == "do the thing"
-    assert preamble.endswith(f"{expected_sentence} {RELAYED_FOLLOW_UP_SENTENCE}")
+    assert preamble.endswith(
+        f"{expected_sentence} {relayed_follow_up_sentence(ThreadSource.SLACK)}"
+    )
     assert unwanted_text not in preamble
     assert "Do not post to Slack." not in preamble
 
@@ -698,6 +700,44 @@ def test_spawn_brief_for_a_slack_request_is_unchanged(
     assert run.argv[1] == expected_brief
 
 
+_TELEGRAM_ORIGIN = RequestOrigin(conversation=Conversation.telegram("100", 4242), requester="1234")
+
+
+@pytest.mark.parametrize(
+    ("reply_mode", "expected_reply_sentence"),
+    [
+        (
+            ReplyMode.ON_DEMAND,
+            "Do not post to Telegram yourself: the Telegram chat gets a reply only when the "
+            "person asks for one, and pan posts it for you.",
+        ),
+        (
+            ReplyMode.SLACK,
+            "Do not post to Telegram yourself: pan posts your final answer to this Telegram chat "
+            "for you.",
+        ),
+    ],
+    ids=["on-demand", "reply-here"],
+)
+@pytest.mark.parametrize("from_thread_reply", [False, True], ids=["new-message", "reply"])
+def test_worker_brief_for_a_telegram_request(
+    reply_mode: ReplyMode, expected_reply_sentence: str, from_thread_reply: bool
+) -> None:
+    # The Bot API cannot read a chat's history, so a reply gets no paragraph to read it.
+    origin = _TELEGRAM_ORIGIN.model_copy(update={"from_thread_reply": from_thread_reply})
+
+    brief = worker_brief(origin, "pan-a: do the thing", "do the thing", reply_mode)
+
+    assert brief == (
+        "pan started you from a Telegram request. Use the Plannotator Inbox for questions, "
+        'decisions and progress, in a thread named exactly "pan-a: do the thing". Send a first '
+        f"short message there before you start the work. {expected_reply_sentence} "
+        "Messages that arrive from pan-orchestrator are the person's follow-ups relayed from "
+        "Telegram: answer them as usual, and never reply with `hc send`."
+        "\n\nTask:\ndo the thing"
+    )
+
+
 @pytest.mark.parametrize(
     ("outside_context", "expected_brief"),
     [
@@ -729,7 +769,12 @@ def test_worker_brief_puts_outside_context_before_the_task(
 
 @pytest.mark.parametrize("from_thread_reply", [False, True], ids=["top-level", "thread-reply"])
 @pytest.mark.parametrize(
-    "source", [source for source in ThreadSource if source is not ThreadSource.SLACK]
+    "source",
+    [
+        source
+        for source in ThreadSource
+        if source not in {ThreadSource.SLACK, ThreadSource.TELEGRAM}
+    ],
 )
 def test_worker_brief_refuses_a_source_without_a_brief(
     source: ThreadSource, from_thread_reply: bool

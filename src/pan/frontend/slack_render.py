@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, assert_never
+
+from pydantic import BaseModel
 
 from pan.backend.delivery import is_agent_session
 from pan.backend.spawn import start_failed_text
@@ -48,6 +51,24 @@ def escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+class TextMarkup(BaseModel, frozen=True):
+    # How one source marks up the wording below, so each source gets the same words in its own
+    # form. `mention` is what the person types before a command ("@pan " in Slack, nothing in
+    # a private Telegram chat); `command_quote` sets off a command to type. `escape`, `emphasized`,
+    # `code` and `link` shape text in the status, details and sessions messages; text from a
+    # person or a session passes through `escape` (or `emphasized` / `code`) only.
+    mention: str
+    command_quote: str
+    escape: Callable[[str], str]
+    emphasized: Callable[[str], str]
+    code: Callable[[str], str]
+    link: Callable[[str, str], str]
+
+    def command(self, words: str) -> str:
+        # A command for the person to type, as they type it: "`@pan done`" in Slack.
+        return f"{self.command_quote}{self.mention}{words}{self.command_quote}"
+
+
 def elapsed_text(elapsed: timedelta) -> str | None:
     # "4m", "2h 5m"; None under a minute, which is not worth showing.
     total_minutes = int(elapsed.total_seconds()) // _SECONDS_PER_MINUTE
@@ -89,14 +110,20 @@ def status_context_text(
     return " · ".join(parts)
 
 
-def handoff_line(session_name: str, project: str | None, *, awaiting_handoff: bool) -> str | None:
+def handoff_line(
+    session_name: str,
+    project: str | None,
+    *,
+    awaiting_handoff: bool,
+    escape: Callable[[str], str] = escape_mrkdwn,
+) -> str | None:
     # "Handed to <project>" while the project's orchestrator picks a stream, then "Handed to
     # <stream> in <project>"; None for a thread never handed to a project.
     if project is None:
         return None
     if awaiting_handoff:
-        return f"Handed to {escape_mrkdwn(project)}"
-    return f"Handed to {escape_mrkdwn(session_name)} in {escape_mrkdwn(project)}"
+        return f"Handed to {escape(project)}"
+    return f"Handed to {escape(session_name)} in {escape(project)}"
 
 
 def status_blocks(
@@ -134,27 +161,28 @@ def status_blocks(
     ]
 
 
-def _inbox_line(details: PrivateDetails) -> str:
+def _inbox_line(details: PrivateDetails, markup: TextMarkup) -> str:
     # The session's Inbox thread: a link once captured, else its name; a name pan only
     # suggested to a desk session is shown as the alternative it is.
     name = details.inbox_thread_name
     if details.inbox_thread_url:
-        shown_name = escape_mrkdwn(name) if name else "open"
-        return f"Inbox thread: <{details.inbox_thread_url}|{shown_name}>"
+        shown_name = markup.escape(name) if name else "open"
+        return f"Inbox thread: {markup.link(details.inbox_thread_url, shown_name)}"
     if name and details.inbox_thread_known:
-        return f'Inbox thread: "{escape_mrkdwn(name)}"'
+        return f'Inbox thread: "{markup.escape(name)}"'
     if name:
-        return f'Inbox thread: its existing one, or "{escape_mrkdwn(name)}"'
+        return f'Inbox thread: its existing one, or "{markup.escape(name)}"'
     return "Inbox thread: none yet"
 
 
-def private_details_text(details: PrivateDetails) -> str:
+def private_details_text(details: PrivateDetails, markup: TextMarkup | None = None) -> str:
     # The details only the requester sees (an ephemeral message): the session, its terminal
     # and its Inbox thread, whose link is on this machine and useless to anyone else.
-    lines = [f"Details for {escape_mrkdwn(details.session_name)} (only visible to you)"]
-    lines.append(_inbox_line(details))
+    markup = markup if markup is not None else SLACK_MARKUP
+    lines = [f"Details for {markup.escape(details.session_name)} (only visible to you)"]
+    lines.append(_inbox_line(details, markup))
     if details.terminal_address:
-        lines.append(f"Terminal: {escape_mrkdwn(details.terminal_address)}")
+        lines.append(f"Terminal: {markup.escape(details.terminal_address)}")
     return "\n".join(lines)
 
 
@@ -165,7 +193,8 @@ SESSIONS_IDLE_TITLE = "Idle"
 _WHERE_TAB_NUMBER = re.compile(r" / \d+$")
 SESSIONS_EMPTY_TEXT = "No sessions running."
 SESSIONS_NONE_SHOWN_TEXT = "None of those sessions is running."
-SESSIONS_HEADER = "*Your sessions*"
+SESSIONS_TITLE = "Your sessions"
+SESSIONS_HEADER = f"*{SESSIONS_TITLE}*"
 
 _SESSIONS_GROUP_FOR_AGENT: dict[AgentStatus, str] = {
     AgentStatus.BLOCKED: STATUS_TITLES[StatusState.WAITING],
@@ -232,6 +261,53 @@ def plain_mrkdwn(text: str) -> str:
     return " ".join(_LOOSE_UNDERSCORE.sub("", without_emphasis).split())
 
 
+def _slack_emphasized(text: str) -> str:
+    plain = plain_mrkdwn(text)
+    return f"*{plain}*" if plain else ""
+
+
+def _slack_code(text: str) -> str:
+    # In code format so Slack reads nothing in it as markup.
+    return f"`{escape_mrkdwn(text).replace('`', '')}`"
+
+
+def _slack_link(target: str, label: str) -> str:
+    return f"<{target}|{label}>"
+
+
+def _unchanged(text: str) -> str:
+    return text
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _labelled_link(target: str, label: str) -> str:
+    return f"{label} ({target})"
+
+
+# Slack: lines are GFM converted at the egress, the status, details and sessions texts mrkdwn.
+SLACK_MARKUP = TextMarkup(
+    mention="@pan ",
+    command_quote="`",
+    escape=escape_mrkdwn,
+    emphasized=_slack_emphasized,
+    code=_slack_code,
+    link=_slack_link,
+)
+# No markup at all, for a source that shows text as sent (a private Telegram chat, where every
+# message is to pan, so no mention either): text from a person or a session is shown as typed.
+PLAIN_MARKUP = TextMarkup(
+    mention="",
+    command_quote='"',
+    escape=_unchanged,
+    emphasized=_one_line,
+    code=_unchanged,
+    link=_labelled_link,
+)
+
+
 def session_display_name(summary: SessionSummary) -> str:
     # Words, never an address or a path: the task label, the Inbox thread, the terminal name,
     # the Herdr location without its tab number, then the folder name.
@@ -260,13 +336,12 @@ def sessions_to_show(
     return shown[:max_count]
 
 
-def _session_line(summary: SessionSummary, permalinks: dict[str, str]) -> str:
-    line = f"• *{plain_mrkdwn(session_display_name(summary))}* · {session_group(summary)}"
+def _session_line(summary: SessionSummary, permalinks: dict[str, str], markup: TextMarkup) -> str:
+    line = f"• {markup.emphasized(session_display_name(summary))} · {session_group(summary)}"
     if summary.branch:
-        # In code format so Slack reads nothing in the branch name as markup.
-        line = f"{line} · `{escape_mrkdwn(summary.branch).replace('`', '')}`"
+        line = f"{line} · {markup.code(summary.branch)}"
     link = permalinks.get(summary.thread_ts) if summary.thread_ts else None
-    return f"{line} · <{link}|thread>" if link else line
+    return f"{line} · {markup.link(link, 'thread')}" if link else line
 
 
 def sessions_by_project(selected: list[SessionSummary]) -> list[list[SessionSummary]]:
@@ -278,18 +353,21 @@ def sessions_by_project(selected: list[SessionSummary]) -> list[list[SessionSumm
     return list(groups.values())
 
 
-def _project_heading(group: list[SessionSummary]) -> str | None:
+def _project_heading(group: list[SessionSummary], markup: TextMarkup) -> str | None:
     # Only a project gets a heading; a session in no project is listed on its own line, so
     # standalone sessions sharing a space label never repeat a heading.
     first = group[0]
     if first.project is None or first.project_root is None:
         return None
-    label = plain_mrkdwn(first.project) or first.project_root
-    return f"*{label}*"
+    return markup.emphasized(first.project) or markup.emphasized(first.project_root)
 
 
 def render_sessions_for_slack(
-    selected: list[SessionSummary], permalinks: dict[str, str], *, any_running: bool = True
+    selected: list[SessionSummary],
+    permalinks: dict[str, str],
+    *,
+    any_running: bool = True,
+    markup: TextMarkup | None = None,
 ) -> str:
     # `selected` comes from sessions_to_show. `permalinks` maps a session's thread_ts to its
     # thread's link; a session without one is listed without a link. A project's sessions are
@@ -297,15 +375,17 @@ def render_sessions_for_slack(
     # read as one of them.
     if not selected:
         return SESSIONS_NONE_SHOWN_TEXT if any_running else SESSIONS_EMPTY_TEXT
-    lines = [SESSIONS_HEADER]
+    markup = markup if markup is not None else SLACK_MARKUP
+    lines = [markup.emphasized(SESSIONS_TITLE)]
     for group in sessions_by_project(selected):
-        heading = _project_heading(group)
+        heading = _project_heading(group, markup)
         if heading is None:
-            lines.extend(_session_line(summary, permalinks) for summary in group)
+            lines.extend(_session_line(summary, permalinks, markup) for summary in group)
             continue
         lines.append(heading)
         lines.extend(
-            f"{_PROJECT_MEMBER_INDENT}{_session_line(summary, permalinks)}" for summary in group
+            f"{_PROJECT_MEMBER_INDENT}{_session_line(summary, permalinks, markup)}"
+            for summary in group
         )
     return "\n".join(lines)
 
@@ -315,9 +395,10 @@ def screen_text(screen: str) -> str:
     return f"Screen text (no transcript yet):\n```\n{screen}\n```"
 
 
-# The one-line notices pan posts in a thread. None carries markup of its own beyond the GFM
-# slack_post converts, so they read the same in any thread.
-UNTIED_THREAD_REPLY = "this thread isn't tied to a session; @pan sessions lists them"
+# The one-line notices pan posts in a thread. Each is a template: {mention} and {quote} come from
+# the source's TextMarkup (mention_texts), so a command to type reads right in each source. The
+# constants are the Slack wording.
+_UNTIED_THREAD_TEMPLATE = "this thread isn't tied to a session; {mention}sessions lists them"
 NO_SESSION_REPLY = "This thread has no session."
 NOT_SENT_REPLY = "Not sent."
 EXPIRED_REPLY = "Not sent: that question expired. Send the message again."
@@ -325,24 +406,26 @@ EXPIRED_REPLY = "Not sent: that question expired. Send the message again."
 # sender's newest in the thread, or not from the requester. No session names or paths.
 UNUSABLE_ITEM_REPLY = "I couldn't act on that message; please send the request again."
 # Posted once when a project's orchestrator ended its turn without picking a stream.
-NO_STREAM_PICKED_REPLY = "No stream picked yet. Name one with `@pan to <stream>`."
+_NO_STREAM_PICKED_TEMPLATE = (
+    "No stream picked yet. Name one with {quote}{mention}to <stream>{quote}."
+)
 # How to start new work instead, offered when a `to` selector matches no session at all.
-NEW_WORK_HINT = "@pan new: <your text>"
+_NEW_WORK_WORDS = "new: <your text>"
 
-_THREAD_NOTICE_TEXTS: dict[ThreadNoticeReason, str] = {
-    ThreadNoticeReason.THREAD_NOT_TIED: UNTIED_THREAD_REPLY,
+_THREAD_NOTICE_TEMPLATES: dict[ThreadNoticeReason, str] = {
+    ThreadNoticeReason.THREAD_NOT_TIED: _UNTIED_THREAD_TEMPLATE,
     ThreadNoticeReason.NO_SESSION: NO_SESSION_REPLY,
     ThreadNoticeReason.QUESTION_EXPIRED: EXPIRED_REPLY,
     ThreadNoticeReason.NOT_SENT: NOT_SENT_REPLY,
     ThreadNoticeReason.MESSAGE_UNUSABLE: UNUSABLE_ITEM_REPLY,
-    ThreadNoticeReason.NO_STREAM_PICKED: NO_STREAM_PICKED_REPLY,
+    ThreadNoticeReason.NO_STREAM_PICKED: _NO_STREAM_PICKED_TEMPLATE,
 }
 
-# Each takes the session's name as {name}.
+# Each takes the session's name as {name}, and {mention} and {quote} as above.
 _SESSION_NOTICE_TEMPLATES: dict[SessionNoticeReason, str] = {
     SessionNoticeReason.DESK_SESSION_ENDED: (
         "{name} has ended, and pan does not reopen sessions it did not start; "
-        "start one with @pan new: <task>, or send to another with @pan to <name>: <task>"
+        "start one with {mention}new: <task>, or send to another with {mention}to <name>: <task>"
     ),
     SessionNoticeReason.THREAD_UNTIED: (
         "untied this thread from {name}; the session was not stopped"
@@ -351,12 +434,12 @@ _SESSION_NOTICE_TEMPLATES: dict[SessionNoticeReason, str] = {
         "Untied this thread from {name}; pan never closes sessions it didn't start."
     ),
     SessionNoticeReason.NOT_CLOSED_WORKING: (
-        "{name} is still working; send `@pan done` when it finishes, "
-        "or `@pan done --discard` to stop it now."
+        "{name} is still working; send {quote}{mention}done{quote} when it finishes, "
+        "or {quote}{mention}done --discard{quote} to stop it now."
     ),
     SessionNoticeReason.NOT_CLOSED_WAITING_ON_PROMPT: (
-        "{name} is waiting on a prompt; answer it at the terminal and send `@pan done` again, "
-        "or `@pan done --discard` to stop it now."
+        "{name} is waiting on a prompt; answer it at the terminal and send "
+        "{quote}{mention}done{quote} again, or {quote}{mention}done --discard{quote} to stop it now."
     ),
     SessionNoticeReason.FOLDER_OUTSIDE_WORKTREES: (
         "{name}'s folder is not in pan's worktree folder; pan never removes it."
@@ -367,10 +450,19 @@ _SESSION_NOTICE_TEMPLATES: dict[SessionNoticeReason, str] = {
     SessionNoticeReason.WORKTREE_UNREADABLE: "Could not read {name}'s worktree; kept it.",
     SessionNoticeReason.PROPOSED_SESSION_GONE: "{name} is no longer running; not sent",
     SessionNoticeReason.PROJECT_ORCHESTRATOR_ENDED: (
-        "The {name} orchestrator has ended. Name a session with `@pan to <name>` or start "
-        "fresh with `@pan new: <your text>`."
+        "The {name} orchestrator has ended. Name a session with {quote}{mention}to <name>{quote} "
+        "or start fresh with {quote}{mention}new: <your text>{quote}."
     ),
 }
+
+
+def _filled(template: str, markup: TextMarkup, **values: str) -> str:
+    return template.format(mention=markup.mention, quote=markup.command_quote, **values)
+
+
+UNTIED_THREAD_REPLY = _filled(_UNTIED_THREAD_TEMPLATE, SLACK_MARKUP)
+NO_STREAM_PICKED_REPLY = _filled(_NO_STREAM_PICKED_TEMPLATE, SLACK_MARKUP)
+NEW_WORK_HINT = f"{SLACK_MARKUP.mention}{_NEW_WORK_WORDS}"
 
 # The events slack_reporter posts as one plain line in the thread.
 LineEvent = (
@@ -407,7 +499,7 @@ def reask_text(candidate_count: int) -> str:
     return f"Reply {_numbers_phrase(candidate_count)} to choose, or anything else to cancel."
 
 
-def not_delivered_text(refusal: NotDelivered) -> str:
+def not_delivered_text(refusal: NotDelivered, markup: TextMarkup | None = None) -> str:
     # A refused answer to pan's question says to send the same choice again later.
     retry_hint = (
         f"reply {refusal.retry_choice} again later, or anything else to cancel."
@@ -416,7 +508,8 @@ def not_delivered_text(refusal: NotDelivered) -> str:
     )
     name = refusal.session_name
     if refusal.reason is NotDeliveredReason.BUSY:
-        return f"{name} is busy; {retry_hint or 'try again, or @pan check'}"
+        mention = (markup if markup is not None else SLACK_MARKUP).mention
+        return f"{name} is busy; {retry_hint or f'try again, or {mention}check'}"
     reply = f"{name} is waiting on a prompt at the terminal; nothing was sent"
     return f"{reply}; {retry_hint}" if retry_hint else reply
 
@@ -425,7 +518,7 @@ def _counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def kept_reply(kept: WorkKept) -> str:
+def kept_reply(kept: WorkKept, markup: TextMarkup | None = None) -> str:
     unsaved = [
         _counted(count, noun)
         for count, noun in (
@@ -436,7 +529,8 @@ def kept_reply(kept: WorkKept) -> str:
     ]
     return (
         f"{kept.session_name} has {' and '.join(unsaved)}; kept it. "
-        "Push or commit them, or send `@pan done --discard`."
+        f"Push or commit them, or send "
+        f"{(markup if markup is not None else SLACK_MARKUP).command('done --discard')}."
     )
 
 
@@ -455,32 +549,38 @@ def closed_reply(closed: SessionClosed) -> str:
     return f"Closed {name}; its worktree was already gone."
 
 
-def line_text(event: LineEvent) -> str:  # noqa: C901 - one flat case per LineEvent type
-    # The one line pan posts in the thread for `event`. One case per event type keeps the
-    # match exhaustive (assert_never); splitting it would only move cases elsewhere.
+def line_text(  # noqa: C901 - one flat case per LineEvent type
+    event: LineEvent, markup: TextMarkup | None = None
+) -> str:
+    # The one line pan posts in the thread for `event`, in the source's markup (Slack's by
+    # default). One case per event type keeps the match exhaustive (assert_never); splitting
+    # it would only move cases elsewhere.
+    markup = markup if markup is not None else SLACK_MARKUP
     match event:
         case QuestionAsked():
             return question_text(event.candidate_labels)
         case ChoiceUnclear():
             return reask_text(event.candidate_count)
         case ThreadNotice():
-            return _THREAD_NOTICE_TEXTS[event.reason]
+            return _filled(_THREAD_NOTICE_TEMPLATES[event.reason], markup)
         case SessionNotice():
-            return _SESSION_NOTICE_TEMPLATES[event.reason].format(name=event.session_name)
+            return _filled(_SESSION_NOTICE_TEMPLATES[event.reason], markup, name=event.session_name)
         case NotDelivered():
-            return not_delivered_text(event)
+            return not_delivered_text(event, markup)
         case StartFailed():
             return start_failed_text(event)
         case NoSessionMatches():
             return (
-                f'no session matches "{event.selector}"; to start new work send `{NEW_WORK_HINT}`'
+                f'no session matches "{event.selector}"; to start new work send '
+                f"{markup.command(_NEW_WORK_WORDS)}"
             )
         case WorkKept():
-            return kept_reply(event)
+            return kept_reply(event, markup)
         case CleanupFailed():
             return (
                 f"Closed {event.session_name}, but could not remove its worktree or branch; "
-                f"send `@pan done` to try again, or remove {event.worktree_path} by hand."
+                f"send {markup.command('done')} to try again, or remove {event.worktree_path} "
+                "by hand."
             )
         case SessionClosed():
             return closed_reply(event)

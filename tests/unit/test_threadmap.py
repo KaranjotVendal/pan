@@ -19,7 +19,12 @@ from pan.core.models import (
     ThreadSource,
     WorkerStatus,
 )
-from pan.data.threadmap import FileThreadMap, thread_map_lock_path, tie_note
+from pan.data.threadmap import (
+    FileThreadMap,
+    conversation_for_id,
+    thread_map_lock_path,
+    tie_note,
+)
 
 
 class FakeClock:
@@ -691,3 +696,36 @@ def test_untying_a_waiting_thread_ends_its_wait(tmp_path: Path) -> None:
     waiting = thread_map.get(_WAITING_CONVERSATION, session_name="atlas-orch")
     assert waiting is not None
     assert (waiting.tied, waiting.handoff) == (False, None)
+
+
+@pytest.mark.parametrize(
+    "stored_conversations, expected",
+    [
+        ([], Conversation.slack("900")),
+        (
+            [Conversation.telegram("900", 4242)],
+            Conversation(source=ThreadSource.TELEGRAM, id="900"),
+        ),
+        ([_x("900")], _x("900")),
+        (
+            [_x("900"), Conversation.telegram("900", 4242)],
+            Conversation(source=ThreadSource.TELEGRAM, id="900"),
+        ),
+        ([Conversation.telegram("900", 4242), _slack("900")], Conversation.slack("900")),
+    ],
+    ids=["none", "telegram", "x", "telegram-before-x", "slack-first"],
+)
+def test_conversation_for_id_finds_the_record_of_any_source(
+    tmp_path: Path, stored_conversations: list[Conversation], expected: Conversation
+) -> None:
+    thread_map = FileThreadMap(
+        tmp_path / "threads.json", FakeClock(datetime(2026, 7, 16, tzinfo=UTC))
+    )
+    for index, conversation in enumerate(stored_conversations):
+        thread_map.put(
+            _record(terminal_name=f"pan-{index}").model_copy(update={"conversation": conversation})
+        )
+
+    found = conversation_for_id(thread_map, "900")
+
+    assert found.key == expected.key
