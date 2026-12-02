@@ -437,6 +437,18 @@ def test_thread_permalinks_asks_once_per_thread_and_drops_threads_without_a_link
     ]
 
 
+def test_thread_permalinks_never_asks_slack_about_a_telegram_chat() -> None:
+    slack = _CountingSlack()
+    telegram_session = _summary_in("t5", "100").model_copy(update={"thread_channel": "tg:1234"})
+
+    permalinks = thread_permalinks(
+        slack, [telegram_session, _summary_in("t6", "1700000000.000400")]
+    )
+
+    assert permalinks == {}
+    assert slack.permalink_requests == [("C0TEST", "1700000000.000400")]
+
+
 def test_the_sessions_list_goes_to_the_requester_with_each_thread_linked_once() -> None:
     slack = RecordingSlack()
     slack.permalinks = {"1700000000.000200": "https://example.slack.com/archives/C0TEST/p1"}

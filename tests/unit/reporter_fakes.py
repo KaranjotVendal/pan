@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TypeVar
 
-from pan.core.errors import SlackPostError
+from pan.core.errors import CredentialsError, ReportError
 from pan.core.events import Event, StatusChanged
 from pan.core.models import Conversation, StatusState
 
@@ -15,7 +15,7 @@ class RecordingReporter:
     # naming a message is edited in place (None). Set `error` to make every report raise it.
     def __init__(self) -> None:
         self.reports: list[tuple[Conversation, Event]] = []
-        self.error: SlackPostError | None = None
+        self.error: ReportError | CredentialsError | None = None
         self._next_id = 0
 
     def report(self, conversation: Conversation, event: Event) -> str | None:

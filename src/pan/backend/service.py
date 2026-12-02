@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import plistlib
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -19,6 +19,7 @@ from pan.utils.config import (
     LAUNCHD_HOME_PLACEHOLDER,
     LAUNCHD_LABEL_PREFIX,
     LAUNCHD_SERVICE_NAMES,
+    LAUNCHD_TELEGRAM_SERVICE_NAME,
     LAUNCHD_TEMPLATE_SUFFIX,
 )
 from pan.utils.logging import initialise_logger
@@ -70,9 +71,15 @@ def render_plist(template: str, *, home: Path, pan_binary: Path) -> str:
     return rendered
 
 
-def _render_all(templates: Traversable, *, home: Path, pan_binary: Path) -> dict[str, str]:
+def _installed_names(skipped: Collection[str]) -> list[str]:
+    return [name for name in LAUNCHD_SERVICE_NAMES if name not in skipped]
+
+
+def _render_all(
+    templates: Traversable, names: list[str], *, home: Path, pan_binary: Path
+) -> dict[str, str]:
     rendered_by_name: dict[str, str] = {}
-    for name in LAUNCHD_SERVICE_NAMES:
+    for name in names:
         template_file = templates / f"{service_label(name)}{LAUNCHD_TEMPLATE_SUFFIX}"
         try:
             template = template_file.read_text()
@@ -88,17 +95,26 @@ def install_services(
     home: Path,
     pan_binary: Path,
     templates: Traversable | None = None,
+    skipped: Collection[str] = (LAUNCHD_TELEGRAM_SERVICE_NAME,),
 ) -> list[str]:
     # Every template is rendered before anything is written, so a bad template changes
     # nothing. A loaded agent is booted out first, so installing again reloads the new plist.
+    # The `skipped` agents (by service name; the caller decides, from what is configured) are
+    # not installed, and one left from an earlier install is removed: under KeepAlive it would
+    # only restart forever. By default only the Telegram gateway is skipped.
+    names = _installed_names(skipped)
     rendered_by_name = _render_all(
         templates if templates is not None else packaged_templates(),
+        names,
         home=home,
         pan_binary=pan_binary,
     )
     manager.ensure_directory(pan_log_directory(home))
-    installed_labels: list[str] = []
     for name in LAUNCHD_SERVICE_NAMES:
+        if name in skipped:
+            _remove_agent(manager, service_label(name))
+    installed_labels: list[str] = []
+    for name in names:
         label = service_label(name)
         if manager.job_state(label) is not None:
             logger.info(f"reinstalling loaded launchd agent label={label}")
@@ -110,8 +126,17 @@ def install_services(
     return installed_labels
 
 
+def _remove_agent(manager: ServiceManager, label: str) -> None:
+    if manager.job_state(label) is not None:
+        manager.bootout(label)
+    if manager.plist_installed(label):
+        manager.remove_plist(label)
+        logger.info(f"removed launchd agent not configured label={label}")
+
+
 def uninstall_services(manager: ServiceManager) -> list[UninstallResult]:
-    # The reverse of install order, so `up` never runs against a gateway being removed.
+    # The reverse of install order, so `up` never runs against a gateway being removed. Every
+    # agent is tried, the telegram one too, whether or not it is configured.
     results: list[UninstallResult] = []
     for name in reversed(LAUNCHD_SERVICE_NAMES):
         label = service_label(name)

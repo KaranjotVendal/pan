@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent template for the pan Telegram gateway (the always-on long-polling Bot API
+  process, `pan telegram-gateway`). This file carries NO secrets: the Telegram bot token
+  lives in <PAN_HOME>/.pan/credentials.json (mode 0600) and is read by the process itself.
+
+  Installed by `pan service install` only when the config has `telegram`, which fills in the
+  PAN_HOME placeholder (your home directory) and the PAN_BIN placeholder (the installed `pan`
+  executable). See README.md for the setup steps.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pan.telegram</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string><PAN_BIN></string>
+        <string>telegram-gateway</string>
+    </array>
+
+    <!-- Always up, apart from the Slack gateway so neither one's crash stops the other;
+         long polling picks up messages held while the Mac slept. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PAN_LOG_LEVEL</key>
+        <string>INFO</string>
+        <!-- launchd's default PATH lacks ~/.local/bin, where uv puts pan. -->
+        <key>PATH</key>
+        <string><PAN_HOME>/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string><PAN_HOME>/.pan/logs/telegram.out.log</string>
+    <key>StandardErrorPath</key>
+    <string><PAN_HOME>/.pan/logs/telegram.err.log</string>
+</dict>
+</plist>

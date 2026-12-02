@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pan.core.errors import PrivateMessageError, ProjectMapUnavailableError, SlackPostError
+from pan.core.errors import PrivateMessageError, ProjectMapUnavailableError, ReportError
 from pan.core.events import SessionsListed
 from pan.core.models import (
     AgentStatus,
@@ -267,7 +267,7 @@ def send_sessions_privately(
     listed = SessionsListed(requester=requester, sessions=sessions, any_running=any_running)
     try:
         reporter.report(conversation, listed)
-    except SlackPostError as e:
+    except ReportError as e:
         logger.exception(
             f"sessions list could not be sent privately conversation={conversation.key}"
         )

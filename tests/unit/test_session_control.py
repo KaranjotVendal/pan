@@ -9,6 +9,7 @@ import pytest
 from git_worktree_fakes import FakeGitWorktree
 from inbox_fakes import FakeInboxDirectory
 from reporter_fakes import RecordingReporter
+from telegram_fakes import MemoryAttachmentStore, MemoryReplyIndex
 from terminal_host_fakes import FakeTerminalHost, make_terminal
 
 from pan.backend.interface import INCOMPLETE_READ_NOTICE
@@ -18,11 +19,11 @@ from pan.backend.session_control import (
     done_thread,
     follow_up_to_session,
     forget_thread,
-    from_slack_text,
+    from_source_text,
     send_to_session,
     stop_thread,
 )
-from pan.backend.spawn import RELAYED_FOLLOW_UP_SENTENCE
+from pan.backend.spawn import relayed_follow_up_sentence
 from pan.backend.status_message import answer_digest
 from pan.core.errors import (
     CredentialsError,
@@ -62,6 +63,7 @@ from pan.core.models import (
     StatusState,
     TerminalRead,
     ThreadRecord,
+    ThreadSource,
     WorkerStatus,
     WorktreeStatus,
 )
@@ -166,7 +168,8 @@ def test_send_to_session_sends_ties_and_reports_a_status(
     assert terminal_host.sent == [
         (
             "t7",
-            from_slack_text(
+            from_source_text(
+                ThreadSource.SLACK,
                 "pan-7: fix the login page",
                 "add the tests",
                 ReplyMode.SLACK if reply_in_slack else ReplyMode.ON_DEMAND,
@@ -347,7 +350,8 @@ def test_send_to_a_desk_session_ties_it_with_a_from_slack_line(tmp_path: Path) -
     assert terminal_host.sent == [
         (
             "t9",
-            from_slack_text(
+            from_source_text(
+                ThreadSource.SLACK,
                 "desk-api: add the tests",
                 "add the tests",
                 ReplyMode.ON_DEMAND,
@@ -400,7 +404,8 @@ def test_send_to_a_session_whose_record_has_no_thread_name_uses_the_shared_known
     assert terminal_host.sent == [
         (
             "t9",
-            from_slack_text(
+            from_source_text(
+                ThreadSource.SLACK,
                 "desk-api: add the tests",
                 "add the tests",
                 ReplyMode.ON_DEMAND,
@@ -437,7 +442,12 @@ def test_send_to_a_desk_session_again_keeps_its_inbox_thread_and_shows_the_found
     _send(terminal_host, thread_map, reporter, "desk-api", inbox_directory=inbox_directory)
 
     assert terminal_host.sent == [
-        ("t9", from_slack_text("desk-api: fix the build", "add the tests", ReplyMode.ON_DEMAND))
+        (
+            "t9",
+            from_source_text(
+                ThreadSource.SLACK, "desk-api: fix the build", "add the tests", ReplyMode.ON_DEMAND
+            ),
+        )
     ]
     tied = thread_map.get(_NEW_CONVERSATION)
     assert tied is not None
@@ -520,7 +530,8 @@ def test_send_joins_a_session_record_only_to_its_own_terminal(
     assert terminal_host.sent == [
         (
             "t10",
-            from_slack_text(
+            from_source_text(
+                ThreadSource.SLACK,
                 expected_inbox_thread_name,
                 "add the tests",
                 ReplyMode.ON_DEMAND,
@@ -867,8 +878,12 @@ def test_follow_up_reply_in_slack_persists_the_mode_for_the_thread(
     expected_text = (
         "and the docs"
         if started_by_pan
-        else from_slack_text(
-            f"{name}: fix the build", "and the docs", expected_mode, thread_known=False
+        else from_source_text(
+            ThreadSource.SLACK,
+            f"{name}: fix the build",
+            "and the docs",
+            expected_mode,
+            thread_known=False,
         )
     )
     assert terminal_host.sent == [(address, expected_text)]
@@ -886,8 +901,12 @@ def test_follow_up_reply_in_slack_persists_the_mode_for_the_thread(
                 inbox_thread_name="desk-api: fix the build",
             ),
             make_terminal("t9", name="desk-api", agent_status=AgentStatus.DONE),
-            from_slack_text(
-                "desk-api: fix the build", "and the docs", ReplyMode.ON_DEMAND, thread_known=False
+            from_source_text(
+                ThreadSource.SLACK,
+                "desk-api: fix the build",
+                "and the docs",
+                ReplyMode.ON_DEMAND,
+                thread_known=False,
             ),
         ),
     ],
@@ -975,6 +994,28 @@ def test_follow_up_in_an_untied_thread_replies_one_line(tmp_path: Path) -> None:
     assert reporter.events() == [_NOT_TIED]
 
 
+@pytest.mark.parametrize("thread_known", [True, False], ids=["known-thread", "existing-or-new"])
+def test_from_source_text_for_telegram_names_telegram(thread_known: bool) -> None:
+    typed = from_source_text(
+        ThreadSource.TELEGRAM,
+        "desk-api: fix the build",
+        "add the tests",
+        ReplyMode.ON_DEMAND,
+        thread_known=thread_known,
+    )
+
+    header, task = typed.split("\n\nTask:\n")
+    assert task == "add the tests"
+    assert header.startswith("From Telegram via pan. ")
+    assert header.endswith(
+        "Do not post to Telegram yourself: the Telegram chat gets a reply only when the person "
+        "asks for one, and pan posts it for you. Messages that arrive from pan-orchestrator are "
+        "the person's follow-ups relayed from Telegram: answer them as usual, and never reply "
+        "with `hc send`."
+    )
+    assert "Slack" not in header
+
+
 @pytest.mark.parametrize(
     "reply_mode, expected_sentence",
     [
@@ -994,12 +1035,14 @@ def test_follow_up_in_an_untied_thread_replies_one_line(tmp_path: Path) -> None:
 def test_from_slack_text_says_who_replies_in_slack(
     reply_mode: ReplyMode, expected_sentence: str
 ) -> None:
-    typed = from_slack_text("desk-api: fix the build", "add the tests", reply_mode)
+    typed = from_source_text(
+        ThreadSource.SLACK, "desk-api: fix the build", "add the tests", reply_mode
+    )
 
     header, task = typed.split("\n\nTask:\n")
     assert task == "add the tests"
     assert '"desk-api: fix the build"' in header
-    assert header.endswith(f"{expected_sentence} {RELAYED_FOLLOW_UP_SENTENCE}")
+    assert header.endswith(f"{expected_sentence} {relayed_follow_up_sentence(ThreadSource.SLACK)}")
 
 
 def test_follow_up_to_a_desk_session_in_slack_mode_says_pan_posts_the_answer(
@@ -1027,8 +1070,12 @@ def test_follow_up_to_a_desk_session_in_slack_mode_says_pan_posts_the_answer(
     assert terminal_host.sent == [
         (
             "t9",
-            from_slack_text(
-                "desk-api: fix the build", "and the docs", ReplyMode.SLACK, thread_known=False
+            from_source_text(
+                ThreadSource.SLACK,
+                "desk-api: fix the build",
+                "and the docs",
+                ReplyMode.SLACK,
+                thread_known=False,
             ),
         )
     ]
@@ -1110,7 +1157,12 @@ def test_send_to_a_desk_session_whose_suggested_thread_exists_names_it(tmp_path:
     )
 
     assert terminal_host.sent == [
-        ("t9", from_slack_text("desk-api: fix the build", "add the tests", ReplyMode.ON_DEMAND))
+        (
+            "t9",
+            from_source_text(
+                ThreadSource.SLACK, "desk-api: fix the build", "add the tests", ReplyMode.ON_DEMAND
+            ),
+        )
     ]
     tied = thread_map.get(_NEW_CONVERSATION)
     assert tied is not None
@@ -1242,9 +1294,13 @@ def _done(
     reporter: RecordingReporter,
     *,
     discard: bool = False,
+    attachments: MemoryAttachmentStore | None = None,
+    reply_index: MemoryReplyIndex | None = None,
 ) -> None:
     done_thread(
         conversation=_OLD_CONVERSATION,
+        attachments=attachments if attachments is not None else MemoryAttachmentStore(),
+        reply_index=reply_index if reply_index is not None else MemoryReplyIndex(),
         discard=discard,
         worktree_base=tmp_path / "wt",
         fallback_repo=tmp_path / "orchestrator",
@@ -1269,10 +1325,23 @@ def test_done_in_a_thread_with_no_session_does_nothing(
     terminal_host = _host(make_terminal("t7", name="pan-7"))
     git = _git_with()
     reporter = RecordingReporter()
+    attachments = MemoryAttachmentStore()
+    reply_index = MemoryReplyIndex()
 
-    _done(tmp_path, _thread_map(tmp_path, *records), terminal_host, git, reporter)
+    _done(
+        tmp_path,
+        _thread_map(tmp_path, *records),
+        terminal_host,
+        git,
+        reporter,
+        attachments=attachments,
+        reply_index=reply_index,
+    )
 
     assert reporter.events() == [ThreadNotice(reason=ThreadNoticeReason.NO_SESSION)]
+    # The request is over either way: its files go, and the next message starts a new one.
+    assert attachments.removed == [_OLD_CONVERSATION]
+    assert reply_index.forgotten == [_OLD_CONVERSATION]
     assert terminal_host.removed == []
     assert git.calls == []
 
@@ -1287,11 +1356,26 @@ def test_done_only_unties_a_session_pan_did_not_start(tmp_path: Path) -> None:
     git = _git_with()
     reporter = RecordingReporter()
 
-    _done(tmp_path, thread_map, terminal_host, git, reporter, discard=True)
+    attachments = MemoryAttachmentStore()
+    reply_index = MemoryReplyIndex()
+
+    _done(
+        tmp_path,
+        thread_map,
+        terminal_host,
+        git,
+        reporter,
+        discard=True,
+        attachments=attachments,
+        reply_index=reply_index,
+    )
 
     assert reporter.events() == [
         SessionNotice(reason=SessionNoticeReason.DESK_SESSION_UNTIED, session_name="desk-x")
     ]
+    # The desk session may still use the files: they are left to the 30-day prune.
+    assert attachments.removed == []
+    assert reply_index.forgotten == [_OLD_CONVERSATION]
     record = _tied_record(thread_map)
     assert record.tied is False
     assert record.status is WorkerStatus.IDLE
@@ -1321,11 +1405,23 @@ def test_done_refuses_a_session_that_is_not_finished(
     terminal_host = _host(make_terminal("t7", name="pan-7", agent_status=agent_status))
     git = _git_with()
     reporter = RecordingReporter()
+    attachments = MemoryAttachmentStore()
+    reply_index = MemoryReplyIndex()
 
     with pytest.raises(expected_error):
-        _done(tmp_path, thread_map, terminal_host, git, reporter)
+        _done(
+            tmp_path,
+            thread_map,
+            terminal_host,
+            git,
+            reporter,
+            attachments=attachments,
+            reply_index=reply_index,
+        )
 
     assert reporter.events() == [SessionNotice(reason=expected_reason, session_name="pan-7")]
+    assert attachments.removed == []
+    assert reply_index.forgotten == []
     assert _tied_record(thread_map).tied is True
     assert terminal_host.removed == []
     assert git.calls == []
@@ -1376,8 +1472,22 @@ def test_done_keeps_a_session_whose_work_would_be_lost(
     git = _git_with(status, branch)
     reporter = RecordingReporter()
 
+    attachments = MemoryAttachmentStore()
+    reply_index = MemoryReplyIndex()
+
     with pytest.raises(UnsavedWorkError):
-        _done(tmp_path, thread_map, terminal_host, git, reporter)
+        _done(
+            tmp_path,
+            thread_map,
+            terminal_host,
+            git,
+            reporter,
+            attachments=attachments,
+            reply_index=reply_index,
+        )
+
+    assert attachments.removed == []
+    assert reply_index.forgotten == []
 
     assert reporter.events() == [
         WorkKept(
@@ -1457,8 +1567,22 @@ def test_done_closes_the_session_and_removes_its_worktree_and_branch(
     git = _git_with(status, branch)
     reporter = RecordingReporter()
 
-    _done(tmp_path, thread_map, terminal_host, git, reporter, discard=discard)
+    attachments = MemoryAttachmentStore()
+    reply_index = MemoryReplyIndex()
 
+    _done(
+        tmp_path,
+        thread_map,
+        terminal_host,
+        git,
+        reporter,
+        discard=discard,
+        attachments=attachments,
+        reply_index=reply_index,
+    )
+
+    assert attachments.removed == [_OLD_CONVERSATION]
+    assert reply_index.forgotten == [_OLD_CONVERSATION]
     assert terminal_host.removed == ["t7"]
     assert git.calls == [
         ("status", worktree_path),

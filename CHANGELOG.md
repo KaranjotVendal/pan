@@ -29,6 +29,52 @@ as it works.
   single egress; it turns timeouts and connection errors into `SlackPostError` too. The
   orchestrating skill says how to handle a shared link, and the README has
   "Sharing from an iPhone".
+- Telegram as a second way in (decisions/0005-telegram.md). A private chat with your own pan bot
+  works like a Slack thread: `pan telegram-gateway` (launchd agent `com.pan.telegram`, installed
+  by `pan service install` only when the config has `telegram.owner_user_id`) long-polls the bot,
+  takes only the owner's messages in their private chat (strangers, groups, bots and pan's own
+  messages are dropped silently), adds an eyes reaction and appends the message to the inbox.
+  Messages sent while the Mac slept arrive on wake. A reply joins its parent's request through
+  the reply index (`data/reply_index.py`, `ReplyIndex` seam, `reply_index.jsonl`, 30 days, at
+  most 5000 entries), which also keeps pan's own messages from being read back. `help`, `/help`
+  and `/start` are answered by the gateway. Everything sent to Telegram is plain text (`frontend/telegram/render.py`),
+  through `TelegramReporter`; `RoutingReporter` in `frontend/wiring.py` picks the Slack or
+  Telegram reporter by the conversation's source. Commands take a Telegram chat as `--channel
+  tg:<chat id>`; the `--item` gates compare whole conversations, so a chat's message never passes
+  a gate named with another chat or a Slack channel. New commands: `pan config
+  set-telegram-token` (hidden prompt; saving merges with the Slack tokens, and `pan config
+  set-token` now keeps the Telegram token), `pan telegram whoami` (the ids that messaged the bot)
+  and `pan post`, which replaces `pan slack-post` (kept as a hidden alias). `pan config show` says
+  whether the Telegram token is set. New exit code 44 (`TelegramPostError`); `SlackPostError` and
+  it now share the base `ReportError`. The worker brief, the "From Slack via pan" line and the
+  handoff text name the request's source, and the orchestrating skill uses `pan post`.
+  python-telegram-bot is imported only under `frontend/telegram/` (ruff `TID251`), and the
+  `httpx` and `telegram` loggers stay at WARNING so no token-carrying URL is logged. Telegram
+  wording names commands without `@pan` (`slack_render.TextMarkup`: `SLACK_MARKUP` and
+  `PLAIN_MARKUP`, so text from a person or a session is shown as typed), the Telegram help has its
+  own footer, and the gateway drops a leading `@pan` or `@<bot username>`, so `done --discard`
+  passes its gate. Telegram messages are split by Telegram's UTF-16 count with no code fences
+  added. While polling, the Telegram gateway makes every Bot API call with its one initialized
+  bot. `pan service install` installs `com.pan.gateway` only with the Slack tokens and
+  `com.pan.telegram` only with the `telegram` section and its token, prints one line for each
+  agent it leaves out, and removes a leftover one; a config file that exists but cannot be read
+  now fails it (exit 11, `ConfigNotFoundError` is the new subclass for a missing file). The Stop
+  and Notification hooks build the thread's reporter before changing anything, and the Slack
+  sessions list asks Slack for no link to a Telegram chat. In Telegram a plain message continues
+  the chat's latest request (`ReplyIndex.latest_root`, kept in `reply_index_latest.json`), `new:`
+  starts a new one, and a swipe-reply reaches an older one. Photos and files up to 20 MB are
+  downloaded (`TelegramAdapter.download_file`) into `~/.pan/attachments` through the new
+  `AttachmentStore` seam (`data/attachments.py`) and passed on as `Attached file: <path>` lines;
+  larger files (also when only getFile says so, `TelegramFileTooBigError`) and failed downloads
+  of any kind get one reply, voice notes, audio, videos and stickers get "Voice notes and videos
+  aren't supported yet; send text, a photo or a file.", and `pan done` deletes a request's
+  attachments unless it only unties a session pan did not start (older folders are pruned after
+  30 days, at gateway start and every 6 hours, skipping requests tied to a live session). Only
+  the person's messages move the latest request (never pan's own sends), and `pan done` clears
+  it (`ReplyIndex.forget_latest`), so the next plain message starts a new request. A polling
+  failure exits 44 naming only the error's type, and the `httpx` and `telegram` loggers print
+  through a formatter that cuts out the token.
+
 - Project routing (decisions/0004-project-routing.md). `pan send --project <project>` hands a
   task to the orchestrator of the project the person named exactly (its label, or its
   orchestrator's exact address or name, in their message, else exit 28): pan types the task, the

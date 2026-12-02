@@ -77,30 +77,45 @@ _WORKER_SETTINGS = {
     }
 }
 
+# How the brief and the "From ..." line name each source, and the place pan answers in there.
+_SOURCE_NAMES: dict[ThreadSource, str] = {
+    ThreadSource.SLACK: "Slack",
+    ThreadSource.TELEGRAM: "Telegram",
+    ThreadSource.X: "X",
+}
+_PLACE_NOUNS: dict[ThreadSource, str] = {
+    ThreadSource.SLACK: "thread",
+    ThreadSource.TELEGRAM: "chat",
+    ThreadSource.X: "thread",
+}
+# The sources pan has a worker brief for (the X brief arrives with MOB-87).
+_BRIEFED_SOURCES = frozenset({ThreadSource.SLACK, ThreadSource.TELEGRAM})
+
 # Put before every new worker's task. The session owns its Inbox thread (so the person's
 # Inbox replies wake it), which is why the session creates it, under the name pan chose.
 _WORKER_BRIEF_PREAMBLE = (
-    "pan started you from a Slack request. Use the Plannotator Inbox for questions, decisions "
+    "pan started you from a {source} request. Use the Plannotator Inbox for questions, decisions "
     'and progress, in a thread named exactly "{inbox_thread_name}". Send a first short message '
-    "there before you start the work. {slack_reply_sentence} {relayed_follow_up_sentence}"
+    "there before you start the work. {reply_sentence} {relayed_follow_up_sentence}"
 )
-# Follow-ups from Slack are typed into the session from the orchestrator's terminal, so hc
-# labels them as coming from it; without this a session took them for another agent and
-# answered with `hc send`.
-RELAYED_FOLLOW_UP_SENTENCE = (
-    "Messages that arrive from pan-orchestrator are the person's follow-ups relayed from Slack: "
-    "answer them as usual, and never reply with `hc send`."
+# Follow-ups are typed into the session from the orchestrator's terminal, so hc labels them as
+# coming from it; without this a session took them for another agent and answered with
+# `hc send`.
+_RELAYED_FOLLOW_UP_SENTENCE = (
+    "Messages that arrive from pan-orchestrator are the person's follow-ups relayed from "
+    "{source}: answer them as usual, and never reply with `hc send`."
 )
-# Tells a session started or messaged from Slack who replies in the Slack thread. pan's Stop
-# hook posts the final answer itself in the reply-in-Slack mode; otherwise Slack gets a reply
-# only when the person asks for one, and pan posts that too.
-_SLACK_REPLY_SENTENCES: dict[ReplyMode, str] = {
+# Tells a session who replies where its request came from. pan's Stop hook posts the final
+# answer itself in the reply-here mode (ReplyMode.SLACK); otherwise the thread or chat gets a
+# reply only when the person asks for one, and pan posts that too.
+_REPLY_SENTENCES: dict[ReplyMode, str] = {
     ReplyMode.SLACK: (
-        "Do not post to Slack yourself: pan posts your final answer to this Slack thread for you."
+        "Do not post to {source} yourself: pan posts your final answer to this {source} {place} "
+        "for you."
     ),
     ReplyMode.ON_DEMAND: (
-        "Do not post to Slack yourself: the Slack thread gets a reply only when the person asks "
-        "for one, and pan posts it for you."
+        "Do not post to {source} yourself: the {source} {place} gets a reply only when the "
+        "person asks for one, and pan posts it for you."
     ),
 }
 
@@ -146,8 +161,19 @@ def inbox_thread_name(terminal_name: str, task: str) -> str:
     return f"{terminal_name}: {short_task}" if short_task else terminal_name
 
 
-def slack_reply_sentence(reply_mode: ReplyMode) -> str:
-    return _SLACK_REPLY_SENTENCES[reply_mode]
+def source_name(source: ThreadSource) -> str:
+    # "Slack", "Telegram": how text typed into a session names where it came from.
+    return _SOURCE_NAMES[source]
+
+
+def reply_sentence(reply_mode: ReplyMode, source: ThreadSource) -> str:
+    return _REPLY_SENTENCES[reply_mode].format(
+        source=source_name(source), place=_PLACE_NOUNS[source]
+    )
+
+
+def relayed_follow_up_sentence(source: ThreadSource) -> str:
+    return _RELAYED_FOLLOW_UP_SENTENCE.format(source=source_name(source))
 
 
 def slack_thread_paragraph(channel: str, thread_ts: str) -> str:
@@ -156,14 +182,17 @@ def slack_thread_paragraph(channel: str, thread_ts: str) -> str:
     )
 
 
-def _slack_worker_preamble(origin: RequestOrigin, inbox_thread: str, reply_mode: ReplyMode) -> str:
-    # The preamble, then for a thread reply the paragraph naming the Slack thread to read.
+def _worker_preamble(origin: RequestOrigin, inbox_thread: str, reply_mode: ReplyMode) -> str:
+    # The preamble worded for the source, then for a Slack thread reply the paragraph naming
+    # the thread to read. A Telegram reply gets none: the Bot API cannot read a chat's history.
+    source = origin.conversation.source
     preamble = _WORKER_BRIEF_PREAMBLE.format(
+        source=source_name(source),
         inbox_thread_name=inbox_thread,
-        slack_reply_sentence=slack_reply_sentence(reply_mode),
-        relayed_follow_up_sentence=RELAYED_FOLLOW_UP_SENTENCE,
+        reply_sentence=reply_sentence(reply_mode, source),
+        relayed_follow_up_sentence=relayed_follow_up_sentence(source),
     )
-    if origin.from_thread_reply:
+    if origin.from_thread_reply and source is ThreadSource.SLACK:
         thread_paragraph = slack_thread_paragraph(
             origin.conversation.slack_channel(), origin.conversation.id
         )
@@ -176,11 +205,11 @@ def worker_brief(origin: RequestOrigin, inbox_thread: str, task: str, reply_mode
     # origin's outside context under its label when there is any, then the task under the
     # task marker. BriefUnavailableError for a source with no brief yet.
     source = origin.conversation.source
-    if source is not ThreadSource.SLACK:
+    if source not in _BRIEFED_SOURCES:
         raise BriefUnavailableError(
             f"no worker brief for source {source.value} yet: the X brief arrives with MOB-87"
         )
-    preamble = _slack_worker_preamble(origin, inbox_thread, reply_mode)
+    preamble = _worker_preamble(origin, inbox_thread, reply_mode)
     if origin.outside_context:
         preamble = f"{preamble}\n\n{OUTSIDE_CONTEXT_LABEL}\n{origin.outside_context}"
     return f"{preamble}{WORKER_BRIEF_TASK_MARKER}{task}"

@@ -26,6 +26,7 @@ from pan.backend.directive import asks_to_discard
 from pan.core.errors import (
     BriefUnavailableError,
     ConfigMissingError,
+    ConfigNotFoundError,
     CredentialsError,
     DiscardNotRequestedError,
     GitWorktreeError,
@@ -74,6 +75,8 @@ from pan.core.models import (
     SessionRole,
     SessionSummary,
     SlackCredentials,
+    TelegramConfig,
+    TelegramCredentials,
     ThreadRecord,
     ThreadSource,
     WorkerStatus,
@@ -89,6 +92,7 @@ from pan.frontend.slack_render import (
     UNUSABLE_ITEM_REPLY,
 )
 from pan.utils.clock import SystemClock
+from pan.utils.credentials import save_credentials, save_telegram_credentials
 
 runner = CliRunner()
 
@@ -2178,7 +2182,141 @@ def service_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeServ
     monkeypatch.setattr(shutil, "which", lambda _name: "/opt/tools/bin/pan")
     manager = FakeServiceManager(home / "Library" / "LaunchAgents")
     monkeypatch.setattr(cli, "build_service_manager", lambda _home: manager)
+    # No test reads the real config or credentials: by default there is no config, and the
+    # default credentials file (in the test's folder) holds the Slack tokens.
+    monkeypatch.setattr(wiring, "load_config", _no_config)
+    default_credentials = tmp_path / "default-credentials.json"
+    monkeypatch.setattr(cli, "DEFAULT_CREDENTIALS_PATH", default_credentials)
+    save_credentials(
+        SlackCredentials(bot_token=SecretStr("xoxb-fake"), app_token=SecretStr("xapp-fake")),
+        default_credentials,
+    )
     return manager
+
+
+def _no_config() -> PanConfig:
+    raise ConfigNotFoundError("no config")
+
+
+def _invalid_config() -> PanConfig:
+    raise ConfigMissingError("config file is not valid JSON")
+
+
+@pytest.mark.parametrize(
+    "slack_tokens, telegram_token, expected_lines, expected_removed",
+    [
+        (
+            True,
+            True,
+            [
+                "loaded com.pan.gateway",
+                "loaded com.pan.telegram",
+                "loaded com.pan.watcher",
+                "loaded com.pan.up",
+            ],
+            [],
+        ),
+        (
+            True,
+            False,
+            [
+                "com.pan.telegram not installed: no Telegram token (pan config set-telegram-token)",
+                "loaded com.pan.gateway",
+                "loaded com.pan.watcher",
+                "loaded com.pan.up",
+            ],
+            ["com.pan.telegram"],
+        ),
+        (
+            False,
+            True,
+            [
+                "com.pan.gateway not installed: no Slack tokens (pan config set-token)",
+                "loaded com.pan.telegram",
+                "loaded com.pan.watcher",
+                "loaded com.pan.up",
+            ],
+            ["com.pan.gateway"],
+        ),
+        (
+            False,
+            False,
+            [
+                "com.pan.gateway not installed: no Slack tokens (pan config set-token)",
+                "com.pan.telegram not installed: no Telegram token (pan config set-telegram-token)",
+                "loaded com.pan.watcher",
+                "loaded com.pan.up",
+            ],
+            ["com.pan.gateway", "com.pan.telegram"],
+        ),
+    ],
+    ids=["both", "slack-only", "telegram-only", "neither"],
+)
+def test_service_install_installs_each_gateway_only_with_its_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    service_manager: FakeServiceManager,
+    slack_tokens: bool,
+    telegram_token: bool,
+    expected_lines: list[str],
+    expected_removed: list[str],
+) -> None:
+    config = _make_config(tmp_path).model_copy(
+        update={"telegram": TelegramConfig(owner_user_id=1234)}
+    )
+    monkeypatch.setattr(wiring, "load_config", lambda: config)
+    if slack_tokens:
+        save_credentials(
+            SlackCredentials(bot_token=SecretStr("xoxb-fake"), app_token=SecretStr("xapp-fake")),
+            config.paths.credentials,
+        )
+    if telegram_token:
+        save_telegram_credentials(
+            TelegramCredentials(bot_token=SecretStr("000000:fake-token")),
+            config.paths.credentials,
+        )
+    # Agents left from an earlier install: one that is skipped now is removed.
+    for label in ("com.pan.gateway", "com.pan.telegram"):
+        service_manager.plists[label] = "<plist/>"
+        service_manager.loaded[label] = LaunchdJobState(pid=412)
+
+    result = runner.invoke(cli.app, ["service", "install"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[: len(expected_lines)] == expected_lines
+    for label in expected_removed:
+        assert label not in service_manager.plists
+        assert label not in service_manager.loaded
+
+
+def test_service_install_without_a_telegram_section_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, service_manager: FakeServiceManager
+) -> None:
+    config = _make_config(tmp_path)
+    monkeypatch.setattr(wiring, "load_config", lambda: config)
+    save_credentials(
+        SlackCredentials(bot_token=SecretStr("xoxb-fake"), app_token=SecretStr("xapp-fake")),
+        config.paths.credentials,
+    )
+
+    result = runner.invoke(cli.app, ["service", "install"])
+
+    assert result.output.splitlines()[0] == (
+        "com.pan.telegram not installed: no telegram section in the config"
+    )
+
+
+def test_service_install_with_an_invalid_config_fails_and_keeps_the_telegram_agent(
+    monkeypatch: pytest.MonkeyPatch, service_manager: FakeServiceManager
+) -> None:
+    monkeypatch.setattr(wiring, "load_config", _invalid_config)
+    service_manager.plists["com.pan.telegram"] = "<plist/>"
+    service_manager.loaded["com.pan.telegram"] = LaunchdJobState(pid=412)
+
+    assert _main_exit_code(monkeypatch, ["service", "install"]) == 11
+    assert "com.pan.telegram" in service_manager.plists
+    assert "com.pan.telegram" in service_manager.loaded
+    assert ("write", "com.pan.gateway") not in service_manager.calls
 
 
 def test_service_install_loads_every_agent_with_the_resolved_binary(
@@ -2187,7 +2325,7 @@ def test_service_install_loads_every_agent_with_the_resolved_binary(
     result = runner.invoke(cli.app, ["service", "install"])
 
     assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[:3] == [
+    assert result.output.splitlines()[1:4] == [
         "loaded com.pan.gateway",
         "loaded com.pan.watcher",
         "loaded com.pan.up",
@@ -2206,6 +2344,7 @@ def test_service_uninstall_reports_each_agent(service_manager: FakeServiceManage
     assert result.output.splitlines() == [
         "com.pan.up: was not loaded, no plist",
         "com.pan.watcher: was not loaded, no plist",
+        "com.pan.telegram: was not loaded, no plist",
         "com.pan.gateway: unloaded, plist deleted",
     ]
 
@@ -2219,7 +2358,8 @@ def test_service_status_lists_each_agent(service_manager: FakeServiceManager) ->
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
     assert lines[0].split() == ["com.pan.gateway", "installed", "loaded", "pid=412", "last_exit=0"]
-    assert lines[1].split() == [
+    assert lines[1].split()[0] == "com.pan.telegram"
+    assert lines[2].split() == [
         "com.pan.watcher",
         "not",
         "installed",

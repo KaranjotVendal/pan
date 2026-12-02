@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from reporter_fakes import RecordingReporter
+from telegram_fakes import MemoryAttachmentStore, MemoryReplyIndex
 from terminal_host_fakes import FakeTerminalHost
 
 from pan.backend.session_control import done_thread
@@ -485,6 +486,8 @@ def test_done_thread_with_real_git(
     try:
         done_thread(
             conversation=Conversation.slack("1700000000.000100", "C0TEST"),
+            attachments=MemoryAttachmentStore(),
+            reply_index=MemoryReplyIndex(),
             discard=discard,
             worktree_base=tmp_path / "worktrees",
             fallback_repo=tmp_path / "orchestrator",

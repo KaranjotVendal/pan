@@ -16,11 +16,11 @@ from pan.backend.confirmations import (
     propose_sessions,
 )
 from pan.backend.handoff import handoff_thread
-from pan.backend.project_routing import hand_to_project, nudge_unhanded_threads
+from pan.backend.project_routing import hand_to_project, handoff_text, nudge_unhanded_threads
 from pan.backend.session_control import (
     check_thread,
     follow_up_to_session,
-    from_slack_text,
+    from_source_text,
     send_to_session,
 )
 from pan.backend.sessions import collect_sessions
@@ -31,10 +31,12 @@ from pan.core.errors import (
     NotAwaitingHandoffError,
     PanError,
     ProjectMapUnavailableError,
+    ReportError,
     SessionBusyError,
     SlackPostError,
     TargetBlockedError,
     TargetInOtherProjectError,
+    TelegramPostError,
     TerminalGoneError,
     ThreadNotFoundError,
 )
@@ -61,6 +63,7 @@ from pan.core.models import (
     Terminal,
     TerminalState,
     ThreadRecord,
+    ThreadSource,
     WorkerStatus,
 )
 from pan.data.threadmap import FileThreadMap
@@ -208,6 +211,20 @@ def test_hand_to_project_types_the_task_with_the_filled_in_handoff_command(
             f"{WORKER_BRIEF_TASK_MARKER}fix the login page",
         )
     ]
+
+
+def test_handoff_text_for_a_telegram_request_names_its_chat_and_no_link() -> None:
+    text = handoff_text(Conversation.telegram("100", 4242), "atlas", "fix the login page", None)
+
+    assert text == (
+        "From Telegram via pan, for the atlas project. Pick the stream that should do this "
+        "task (or start one), then run: pan handoff --thread 100 --channel tg:4242 "
+        "--to <stream> (<stream> is that stream's name or address; add --note '<text>' "
+        "for instructions of your own). pan passes the task and the thread to that "
+        "stream. Don't do the task yourself unless you hand it to yourself (--to <your "
+        "own name>). Until then nothing you write reaches Telegram."
+        f"{WORKER_BRIEF_TASK_MARKER}fix the login page"
+    )
 
 
 def test_hand_to_project_ties_the_thread_to_the_project_awaiting_a_stream(
@@ -923,13 +940,16 @@ def test_an_ended_orchestrator_ends_the_wait_once(
     assert later.of_type(SessionNotice) == []
 
 
-def test_a_failed_nudge_is_tried_again_by_the_next_sweep(tmp_path: Path) -> None:
+@pytest.mark.parametrize("error_type", [SlackPostError, TelegramPostError])
+def test_a_failed_nudge_is_tried_again_by_the_next_sweep(
+    tmp_path: Path, error_type: type[ReportError]
+) -> None:
     terminal_host = _host(_terminals())
     thread_map = _thread_map(tmp_path)
     _hand(terminal_host, thread_map, RecordingReporter())
     terminal_host.add(_orchestrator(turn=4))
     reporter = RecordingReporter()
-    reporter.error = SlackPostError("not delivered")
+    reporter.error = error_type("not delivered")
 
     def sweep() -> list[Conversation]:
         return nudge_unhanded_threads(
@@ -1012,7 +1032,8 @@ def test_handoff_types_the_task_into_the_stream_once(
         *handed_text,
         (
             "t41",
-            from_slack_text(
+            from_source_text(
+                ThreadSource.SLACK,
                 inbox_thread_name("stream-login", expected_body),
                 expected_body,
                 ReplyMode.ON_DEMAND,

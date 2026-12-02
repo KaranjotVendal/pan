@@ -95,7 +95,7 @@ def _plain_help(command: Command, info_name: str) -> str:
     return command.get_help(context)
 
 
-def _render_top_level(group: Command) -> str:
+def _render_top_level(group: Command, footer: str) -> str:
     # Drop the launchd/dev-only commands from the Slack listing. This mutates only this
     # call's fresh tree, never the shared module-global app.
     if isinstance(group, TyperGroup):
@@ -105,11 +105,14 @@ def _render_top_level(group: Command) -> str:
             if name in HELP_USER_FACING_COMMANDS
         }
     listing = _plain_help(group, _PROGRAM_NAME).rstrip()
-    # The Slack-only directive grammar is invisible to the generator (R-1), so it is appended.
-    return f"{listing}\n\n{SLACK_DIRECTIVE_FLAGS_FOOTER}"
+    # What to say from a chat is invisible to the generator (R-1), so it is appended.
+    return f"{listing}\n\n{footer}"
 
 
-def render_cli_help(command_path: str | None = None) -> str:
+def render_cli_help(
+    command_path: str | None = None, *, footer: str = SLACK_DIRECTIVE_FLAGS_FOOTER
+) -> str:
+    # `footer` says what to type in the chat the help goes to (Slack's by default).
     # Lazy import: at module-import time help.py must not pull cli.py, or the cycle
     # gateway/app.py -> help.py -> cli.py -> gateway/app.py closes. By call time (inside
     # handle_event) cli is already fully loaded.
@@ -121,7 +124,7 @@ def render_cli_help(command_path: str | None = None) -> str:
     _force_plain_text(group)
 
     if command_path is None:
-        return _render_top_level(group)
+        return _render_top_level(group, footer)
 
     subcommand = _subcommands(group).get(command_path)
     if subcommand is None:
@@ -129,5 +132,5 @@ def render_cli_help(command_path: str | None = None) -> str:
         safe_name = _echoable(command_path)
         logger.info(f"help requested for unknown command name={safe_name}")
         notice = f"unknown command: {safe_name}" if safe_name else "unknown command"
-        return f"{notice}\n\n{_render_top_level(group)}"
+        return f"{notice}\n\n{_render_top_level(group, footer)}"
     return _plain_help(subcommand, f"{_PROGRAM_NAME} {command_path}")

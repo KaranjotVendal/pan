@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -14,10 +14,12 @@ from pan.core.models import (
     LaunchdJobState,
     PendingConfirmation,
     ProjectMap,
+    ReplyIndexEntry,
     ReplyMode,
     Terminal,
     TerminalRead,
     ThreadRecord,
+    ThreadSource,
     WorkerStatus,
     WorktreeStatus,
 )
@@ -52,12 +54,51 @@ class SlackAdapter(Protocol):
     def start(self) -> None: ...
 
 
+class TelegramAdapter(Protocol):
+    # The Telegram Bot API, as pan uses it (frontend.telegram.adapter is the only Bot API user).
+    # Plain text only (no parse mode). Failures raise TelegramPostError.
+
+    # Send `text` to the chat, as a reply to `reply_to` when given (sent anyway if that message
+    # is gone); returns the sent message's id.
+    def send_message(self, chat_id: int, text: str, *, reply_to: int | None = None) -> int: ...
+
+    # Replace a sent message's text; an edit that changes nothing counts as done.
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
+
+    # pan's acknowledgement on the person's message (the eyes reaction).
+    def add_reaction(self, chat_id: int, message_id: int) -> None: ...
+
+    # Download a file the person sent (getFile) into `destination`, a file the
+    # AttachmentStore reserved. The download URL holds the token: it is never logged.
+    def download_file(self, file_id: str, destination: Path) -> None: ...
+
+
+class AttachmentStore(Protocol):
+    # Files the person sent pan, one private folder per conversation (data.attachments).
+    # Nothing outside the store's base folder is ever written or deleted.
+
+    # An empty private file reserved for a download, with a safe name made from `file_name`.
+    # Raises OSError.
+    def new_file(self, conversation: Conversation, file_name: str) -> Path: ...
+
+    # Delete one file new_file gave out (a download that failed).
+    def discard(self, path: Path) -> None: ...
+
+    # Delete the conversation's folder (`pan done`); True when there was one.
+    def remove(self, conversation: Conversation) -> bool: ...
+
+    # Delete folders past their retention, except those of the `keep` conversations; how many
+    # were deleted.
+    def prune(self, now: datetime, keep: Collection[Conversation] = ()) -> int: ...
+
+
 class Reporter(Protocol):
-    # Shows what happened in a conversation to the people in it (Slack today: see
-    # frontend.slack_reporter). The backend reports events (core.events), never wording. For a
-    # StatusChanged it returns the id of the status message when it posted a new one, None
-    # when it edited the one it was given; every other event returns None. A failed delivery
-    # raises SlackPostError.
+    # Shows what happened in a conversation to the people in it: frontend.slack_reporter for
+    # Slack, frontend.telegram.reporter for Telegram, picked by the conversation's source. The
+    # backend reports events (core.events), never wording. For a StatusChanged it returns the
+    # id of the status message when it posted a new one, None when it edited the one it was
+    # given; every other event returns None. A failed delivery raises ReportError (each
+    # reporter its own subclass).
     def report(self, conversation: Conversation, event: Event) -> str | None: ...
 
 
@@ -233,6 +274,29 @@ class DrainedLog(Protocol):
     def newest_in(self, conversation: Conversation, author: str) -> InboxItem | None: ...
 
     def record(self, items: list[InboxItem], now: datetime) -> None: ...
+
+
+class ReplyIndex(Protocol):
+    # Which conversation each message belongs to, for a source that says only which message a
+    # reply answers (Telegram). The gateway records every message it accepts and the reporter
+    # every message it sends. Reads never fail (an unreadable index counts as empty); `record`
+    # raises OSError when it cannot write.
+    def lookup(
+        self, source: ThreadSource, place: str, message_id: str
+    ) -> ReplyIndexEntry | None: ...
+
+    # The root of the newest request in the chat (`place`), or None when it has none.
+    def latest_root(self, source: ThreadSource, place: str) -> str | None: ...
+
+    # Forget the chat's newest request when it is `conversation` (`pan done`), so the next
+    # plain message starts a new one. Raises OSError when it cannot write.
+    def forget_latest(self, conversation: Conversation) -> None: ...
+
+    # Record `message_id` as part of `conversation` (its root is the conversation's id); the
+    # person's first message of a root (never pan's) makes it the chat's newest request.
+    def record(
+        self, conversation: Conversation, message_id: str, *, sent_by_pan: bool, now: datetime
+    ) -> None: ...
 
 
 class GitWorktreeAdapter(Protocol):

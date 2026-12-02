@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
-from pan.core.errors import SlackPostError
+from pan.core.errors import SlackPostError, TelegramPostError
 
 
 class WorkerStatus(StrEnum):
@@ -22,16 +22,25 @@ class WorkerStatus(StrEnum):
 
 
 class ThreadSource(StrEnum):
-    # Where a thread lives, so a Slack thread ts and (later) an X post id never collide.
+    # Where a thread lives, so a Slack thread ts, a Telegram message id and (later) an X post id
+    # never collide.
     SLACK = "slack"
+    TELEGRAM = "telegram"
     X = "x"
+
+
+# A Telegram conversation's place is `tg:<chat_id>`, so a place alone says its source. A Slack
+# channel id (C..., G..., D...: uppercase letters and digits) never holds a colon.
+TELEGRAM_PLACE_PREFIX = "tg:"
 
 
 class Conversation(BaseModel, frozen=True):
     # Where a message was said and where pan answers, on any source: a Slack thread (`id` its
-    # thread ts, `place` its channel) or an X post (`id` the post id, no place). Lookups match
-    # on `key`, the source and id, so a Slack thread and an X post with the same id never
-    # collide; `place` only says where to reply.
+    # thread ts, `place` its channel), a Telegram request (`id` the root message id: the
+    # person's first message of the request, `place` `tg:<chat_id>`) or an X post (`id` the
+    # post id, no place). Lookups match on `key`, the source and id, so a Slack thread and an X
+    # post with the same id never collide; `place` only says where to reply. Telegram message
+    # ids are unique only per chat, which is safe while pan allows one Telegram user (one DM).
     source: ThreadSource
     id: str
     place: str | None = None
@@ -39,6 +48,23 @@ class Conversation(BaseModel, frozen=True):
     @classmethod
     def slack(cls, thread_ts: str, channel: str | None = None) -> Conversation:
         return cls(source=ThreadSource.SLACK, id=thread_ts, place=channel)
+
+    @classmethod
+    def telegram(cls, root_message_id: str, chat_id: int) -> Conversation:
+        return cls(
+            source=ThreadSource.TELEGRAM,
+            id=root_message_id,
+            place=f"{TELEGRAM_PLACE_PREFIX}{chat_id}",
+        )
+
+    @classmethod
+    def for_place(cls, conversation_id: str, place: str) -> Conversation:
+        # The conversation a command's --thread and --channel name: a `tg:` place is a Telegram
+        # chat, anything else a Slack channel, as before Telegram existed.
+        source = (
+            ThreadSource.TELEGRAM if place.startswith(TELEGRAM_PLACE_PREFIX) else ThreadSource.SLACK
+        )
+        return cls(source=source, id=conversation_id, place=place)
 
     @property
     def key(self) -> str:
@@ -49,6 +75,16 @@ class Conversation(BaseModel, frozen=True):
         if self.place is None:
             raise SlackPostError(f"conversation {self.key} has no channel to post in")
         return self.place
+
+    def telegram_chat_id(self) -> int:
+        # The Telegram chat pan posts in, from a `tg:<chat_id>` place; TelegramPostError for any
+        # other conversation.
+        place = self.place or ""
+        chat_id = place.removeprefix(TELEGRAM_PLACE_PREFIX)
+        is_number = chat_id.removeprefix("-").isdigit()
+        if self.source is not ThreadSource.TELEGRAM or chat_id == place or not is_number:
+            raise TelegramPostError(f"conversation {self.key} has no Telegram chat to post in")
+        return int(chat_id)
 
 
 class RequestOrigin(BaseModel, frozen=True):
@@ -152,6 +188,19 @@ class InboxItem(BaseModel, frozen=True):
     @classmethod
     def _load_flat_item(cls, raw: Any) -> Any:
         return _lift_flat_conversation(raw, author_key="slack_user")
+
+
+class ReplyIndexEntry(BaseModel, frozen=True):
+    # One message in a source that says only which message a reply answers (Telegram), not its
+    # root: `root_id` is the root of its conversation (Conversation.id) in `place`.
+    # `sent_by_pan` marks pan's own messages (status, answers, notices), so the gateway never
+    # takes one for a request. See data.reply_index.
+    source: ThreadSource
+    place: str
+    message_id: str
+    root_id: str
+    sent_by_pan: bool
+    recorded_at: datetime
 
 
 class ProjectHandoff(BaseModel, frozen=True):
@@ -498,8 +547,18 @@ class SlackCredentials(BaseModel, frozen=True):
     app_token: SecretStr
 
 
+class TelegramCredentials(BaseModel, frozen=True):
+    bot_token: SecretStr
+
+
 class SlackConfig(BaseModel, frozen=True):
     socket_mode: bool = True
+
+
+class TelegramConfig(BaseModel, frozen=True):
+    # The one Telegram user pan accepts messages from, in a private chat with pan's bot (find
+    # it with `pan telegram whoami`). One user means one chat, so message ids never collide.
+    owner_user_id: int
 
 
 class UserPolicy(BaseModel, frozen=True):
@@ -542,3 +601,5 @@ class PanConfig(BaseModel, frozen=True):
     paths: PanPaths
     # None until the person sets it up; `pan share` refuses without it.
     share: ShareConfig | None = None
+    # None: no Telegram (no `pan telegram-gateway` agent is installed).
+    telegram: TelegramConfig | None = None

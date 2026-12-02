@@ -7,10 +7,12 @@ from pan.core.errors import (
     CredentialsError,
     InboxError,
     PanError,
+    ReportError,
     ServiceError,
     SlackPostError,
     SpawnError,
     TargetBlockedError,
+    TelegramPostError,
     TerminalGoneError,
     TerminalHostError,
     TerminalNameTakenError,
@@ -48,3 +50,9 @@ def test_terminal_host_failure_kinds_subclass_terminal_host_error(
     exception_class: type[PanError],
 ) -> None:
     assert issubclass(exception_class, TerminalHostError)
+
+
+@pytest.mark.parametrize("exception_class", [SlackPostError, TelegramPostError])
+def test_each_reporters_failure_is_a_report_error(exception_class: type[PanError]) -> None:
+    assert issubclass(exception_class, ReportError)
+    assert issubclass(ReportError, PanError)

@@ -351,14 +351,15 @@ class FileThreadMap:
 
 
 def conversation_for_id(thread_map: ThreadMap, conversation_id: str) -> Conversation:
-    # The conversation a command that takes only --thread means: the Slack thread with that id
-    # when pan has a record of it, else the X post with that id when pan has one, else the
-    # Slack thread (which then finds nothing).
+    # The conversation a command that takes only --thread means: the first source, in the order
+    # Slack, Telegram, X, that pan has a record of with that id, else the Slack thread (which
+    # then finds nothing). Lookups match on the key, so the conversation needs no place.
     slack_thread = Conversation.slack(conversation_id)
-    if thread_map.get(slack_thread) is not None:
-        return slack_thread
-    x_post = Conversation(source=ThreadSource.X, id=conversation_id)
-    return x_post if thread_map.get(x_post) is not None else slack_thread
+    for source in (ThreadSource.SLACK, ThreadSource.TELEGRAM, ThreadSource.X):
+        conversation = Conversation(source=source, id=conversation_id)
+        if thread_map.get(conversation) is not None:
+            return slack_thread if source is ThreadSource.SLACK else conversation
+    return slack_thread
 
 
 def tie_note(record: ThreadRecord | None) -> str | None:

@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+from typing import assert_never
+
+from pan.core.errors import TelegramPostError
+from pan.core.events import (
+    AnswerReady,
+    Event,
+    PrivateDetails,
+    ScreenCaptured,
+    SessionsListed,
+    StatusChanged,
+)
+from pan.core.models import Conversation
+from pan.core.seams import Clock, ReplyIndex, TelegramAdapter
+from pan.frontend.slack_format import redact_paths
+from pan.frontend.slack_render import LineEvent
+from pan.frontend.telegram.render import (
+    line_message_text,
+    message_parts,
+    private_details_message_text,
+    screen_message_text,
+    sessions_message_text,
+    status_message_text,
+)
+from pan.utils.logging import initialise_logger
+
+logger = initialise_logger(__name__)
+
+
+def _message_id(text: str, conversation: Conversation) -> int:
+    try:
+        return int(text)
+    except ValueError:
+        raise TelegramPostError(
+            f"conversation {conversation.key} names no Telegram message"
+        ) from None
+
+
+class TelegramReporter:
+    # The Reporter (core.seams) for a Telegram chat: each event rendered as plain text
+    # (frontend.telegram.render) and sent through the TelegramAdapter as a reply to the
+    # request's root message (the conversation's id). The status message is sent once and then
+    # edited in place. Every message pan sends is recorded in the reply index, so a reply to it
+    # finds its request. Local paths are cut from everything but the private details and the
+    # sessions list, which go only to the requester (the chat is a private one with them). A
+    # failed send raises TelegramPostError, as does a conversation with no Telegram chat.
+    def __init__(self, adapter: TelegramAdapter, reply_index: ReplyIndex, clock: Clock) -> None:
+        self._adapter = adapter
+        self._reply_index = reply_index
+        self._clock = clock
+
+    def report(self, conversation: Conversation, event: Event) -> str | None:
+        if isinstance(event, StatusChanged):
+            return self._report_status(conversation, event)
+        if isinstance(event, LineEvent):
+            self._send(conversation, redact_paths(line_message_text(event)))
+        elif isinstance(event, AnswerReady):
+            self._send(conversation, redact_paths(event.text))
+        elif isinstance(event, ScreenCaptured):
+            self._send(conversation, redact_paths(screen_message_text(event.text)))
+        elif isinstance(event, PrivateDetails):
+            self._send(conversation, private_details_message_text(event))
+        elif isinstance(event, SessionsListed):
+            self._send(conversation, sessions_message_text(event))
+        else:
+            assert_never(event)
+        return None
+
+    def _report_status(self, conversation: Conversation, status: StatusChanged) -> str | None:
+        # Edited in place when the event names a sent message; when it names none, or the edit
+        # fails (deleted, too old), sent anew and its id returned. An edit that changes nothing
+        # counts as done (the adapter says so). No message text is logged (INV-9).
+        text = redact_paths(status_message_text(status))
+        chat_id = conversation.telegram_chat_id()
+        if status.status_message_id:
+            try:
+                self._adapter.edit_message(
+                    chat_id, _message_id(status.status_message_id, conversation), text
+                )
+            except TelegramPostError as e:
+                logger.warning(
+                    f"status message could not be edited, sending a new one "
+                    f"conversation={conversation.key}: {e}"
+                )
+            else:
+                return None
+        return str(self._send_one(conversation, text))
+
+    def _send(self, conversation: Conversation, text: str) -> None:
+        for part in message_parts(text):
+            self._send_one(conversation, part)
+        logger.info(f"telegram sent conversation={conversation.key} len={len(text)}")
+
+    def _send_one(self, conversation: Conversation, text: str) -> int:
+        chat_id = conversation.telegram_chat_id()
+        root_message_id = _message_id(conversation.id, conversation)
+        message_id = self._adapter.send_message(chat_id, text, reply_to=root_message_id)
+        try:
+            self._reply_index.record(
+                conversation, str(message_id), sent_by_pan=True, now=self._clock.now()
+            )
+        except OSError as e:
+            # The message is sent; a reply to it will start a new request instead.
+            logger.warning(
+                f"reply index not written conversation={conversation.key}: {type(e).__name__}"
+            )
+        return message_id

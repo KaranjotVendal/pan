@@ -11,7 +11,7 @@ from pan.core.events import (
     SessionsListed,
     StatusChanged,
 )
-from pan.core.models import Conversation, SessionSummary
+from pan.core.models import TELEGRAM_PLACE_PREFIX, Conversation, SessionSummary
 from pan.core.seams import SlackAdapter
 from pan.frontend.gateway.slack_post import slack_post, slack_post_parts
 from pan.frontend.slack_render import (
@@ -30,11 +30,13 @@ logger = initialise_logger(__name__)
 
 def thread_permalinks(slack: SlackAdapter, sessions: list[SessionSummary]) -> dict[str, str]:
     """Each session's thread link by thread ts, asked of Slack once per thread; a thread Slack
-    gives no link for is left out."""
+    gives no link for, and a Telegram chat (which has no message links), is left out."""
     permalinks: dict[str, str] = {}
     fetched_threads: set[str] = set()
     for summary in sessions:
         if not summary.thread_ts or not summary.thread_channel:
+            continue
+        if summary.thread_channel.startswith(TELEGRAM_PLACE_PREFIX):
             continue
         if summary.thread_ts in fetched_threads:
             continue

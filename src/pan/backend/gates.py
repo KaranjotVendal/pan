@@ -8,7 +8,7 @@ from pan.core.errors import (
     DiscardNotRequestedError,
     NoExactMatchError,
     PanError,
-    SlackPostError,
+    ReportError,
     XSourceRefusedError,
 )
 from pan.core.events import ThreadNotice, ThreadNoticeReason
@@ -140,7 +140,7 @@ def _refuse_unusable_item(
         open_reporter().report(
             conversation, ThreadNotice(reason=ThreadNoticeReason.MESSAGE_UNUSABLE)
         )
-    except (CredentialsError, SlackPostError) as e:
+    except (CredentialsError, ReportError) as e:
         logger.warning(
             f"could not post the refusal conversation={conversation.key}: {type(e).__name__}"
         )

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 
 from pan.backend.sessions import inbox_thread_known
-from pan.core.errors import SlackPostError
+from pan.core.errors import CredentialsError, ReportError
 from pan.core.events import AnswerReady, PrivateDetails, StatusChanged
 from pan.core.models import (
     AgentStatus,
@@ -81,7 +81,7 @@ def publish_status(
     )
     try:
         posted_message_id = reporter.report(record.conversation, status)
-    except SlackPostError as e:
+    except (CredentialsError, ReportError) as e:
         logger.warning(
             f"status message could not be posted conversation={record.conversation.key}: {e}"
         )
@@ -111,7 +111,7 @@ def post_answer(
 ) -> bool:
     # Report the session's answer alone, unless it is the answer pan last posted to this
     # thread (the Stop hook already posted it, and `check` asks again). Stores its digest once
-    # posted. True when posted. A failed post raises SlackPostError.
+    # posted. True when posted. A failed post raises ReportError.
     digest = answer_digest(answer)
     if digest == record.last_answer_digest:
         logger.info(
@@ -139,7 +139,7 @@ def send_private_details(*, reporter: Reporter, record: ThreadRecord) -> None:
     )
     try:
         reporter.report(record.conversation, details)
-    except SlackPostError as e:
+    except (CredentialsError, ReportError) as e:
         logger.warning(
             f"private details could not be sent conversation={record.conversation.key}: {e}"
         )

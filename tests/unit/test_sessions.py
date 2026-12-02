@@ -16,7 +16,12 @@ from pan.backend.sessions import (
     worker_status_for,
 )
 from pan.backend.spawn import worker_brief
-from pan.core.errors import PrivateMessageError, SlackPostError
+from pan.core.errors import (
+    PrivateMessageError,
+    ReportError,
+    SlackPostError,
+    TelegramPostError,
+)
 from pan.core.events import SessionsListed
 from pan.core.models import (
     AgentStatus,
@@ -423,9 +428,10 @@ def test_send_sessions_privately_reports_the_list_for_the_requester() -> None:
     ]
 
 
-def test_send_sessions_privately_raises_when_it_fails() -> None:
+@pytest.mark.parametrize("error_type", [SlackPostError, TelegramPostError])
+def test_send_sessions_privately_raises_when_it_fails(error_type: type[ReportError]) -> None:
     reporter = RecordingReporter()
-    reporter.error = SlackPostError("not delivered")
+    reporter.error = error_type("not delivered")
 
     with pytest.raises(PrivateMessageError):
         _send_privately(reporter)

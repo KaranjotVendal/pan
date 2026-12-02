@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pan.core.errors import ConfigMissingError
+from pan.core.errors import ConfigMissingError, ConfigNotFoundError
 from pan.core.models import TerminalHostKind
 from pan.utils.config import load_config
 
@@ -46,9 +46,21 @@ def test_load_config_validates_into_pan_config(tmp_path: Path) -> None:
     assert config.users["U1"].channels == ["C1"]
 
 
-def test_missing_file_raises_config_missing_error(tmp_path: Path) -> None:
-    with pytest.raises(ConfigMissingError):
+def test_missing_file_raises_config_not_found_error(tmp_path: Path) -> None:
+    # Its own error (exit 11 like the rest), so `pan service install` can tell "no config"
+    # from a config it cannot read.
+    with pytest.raises(ConfigNotFoundError):
         load_config(tmp_path / "does-not-exist.json")
+
+
+def test_an_invalid_file_is_not_a_missing_one(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text("{not json")
+
+    with pytest.raises(ConfigMissingError) as raised:
+        load_config(path)
+
+    assert not isinstance(raised.value, ConfigNotFoundError)
 
 
 def test_omitted_optional_sections_fall_back_to_defaults(tmp_path: Path) -> None:
