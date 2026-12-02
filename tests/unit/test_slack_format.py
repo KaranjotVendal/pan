@@ -280,7 +280,54 @@ def test_redact_paths(text: str, expected: str) -> None:
     assert redact_paths(text) == expected
 
 
-def test_a_markdown_link_to_a_local_file_keeps_only_its_label() -> None:
+def test_a_markdown_link_to_a_local_file_stays_text_with_its_path_cut() -> None:
     converted = to_slack_mrkdwn("see [config.py](/Users/someone/x/config.py)")
 
-    assert redact_paths(converted) == "see config.py"
+    assert redact_paths(converted) == "see [config.py](.../config.py)"
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("[text](http://e.co)", "<http://e.co|text>"),
+        ("[text](HTTPS://e.co)", "<HTTPS://e.co|text>"),
+        ("[mail me](mailto:a@e.co)", "<mailto:a@e.co|mail me>"),
+        ("[text](<https://e.co>)", "<https://e.co|text>"),
+        ("[all](!channel)", "[all](!channel)"),
+        ("[all](!here)", "[all](!here)"),
+        ("[x](@U123)", "[x](@U123)"),
+        ("[x](#C456)", "[x](#C456)"),
+        ("[x](<!channel>)", "[x](&lt;!channel&gt;)"),
+        ("[a & b](tel:123)", "[a &amp; b](tel:123)"),
+        ("[x](javascript:alert)", "[x](javascript:alert)"),
+    ],
+    ids=[
+        "http",
+        "https-any-case",
+        "mailto",
+        "angle-wrapped-url",
+        "channel-mention",
+        "here-mention",
+        "user-mention",
+        "channel-link",
+        "angle-wrapped-mention",
+        "other-scheme-escaped",
+        "javascript",
+    ],
+)
+def test_a_markdown_link_is_a_slack_link_only_to_a_web_or_mail_address(
+    raw: str, expected: str
+) -> None:
+    assert to_slack_mrkdwn(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Shared: <https://example.com/q?x=[a](https://evil.example)>",
+        "Shared: <https://en.wikipedia.org/wiki/Pan_(god)>",
+    ],
+    ids=["markdown-link-inside-url", "parentheses-in-url"],
+)
+def test_a_slack_link_already_in_the_text_is_kept_whole(raw: str) -> None:
+    assert to_slack_mrkdwn(raw) == raw

@@ -526,9 +526,19 @@ class PanPaths(BaseModel, frozen=True):
     credentials: Path
 
 
+class ShareConfig(BaseModel, frozen=True):
+    # Where `pan share` (a link shared from the person's phone) posts, and whose request it is:
+    # `channel` is a Slack channel id, `author` the person's Slack user id. The author must be
+    # allowed in that channel by `users`, as for a message sent in Slack.
+    channel: str = Field(min_length=1)
+    author: str = Field(min_length=1)
+
+
 class PanConfig(BaseModel, frozen=True):
     slack: SlackConfig = Field(default_factory=SlackConfig)
     terminal_host: TerminalHostKind = TerminalHostKind.HC
     orchestrator: OrchestratorConfig
     users: dict[str, UserPolicy] = Field(default_factory=dict)
     paths: PanPaths
+    # None until the person sets it up; `pan share` refuses without it.
+    share: ShareConfig | None = None

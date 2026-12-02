@@ -122,6 +122,12 @@ CONFIRMATION_MAX_CANDIDATES = 3
 DRAINED_LOG_RETENTION = timedelta(hours=24)
 DRAINED_LOG_MAX_ITEMS = 1000
 
+# `pan share` (a link shared from the person's phone over SSH) reads at most this many bytes of
+# stdin; more is refused. The link and the note are each at most the given number of characters.
+SHARE_STDIN_MAX_BYTES = 8192
+SHARE_URL_MAX_LENGTH = 2000
+SHARE_NOTE_MAX_LENGTH = 2000
+
 # Slack mrkdwn converter tunables (Principle 7 — named, not inlined in slack_format.py).
 # The sentinel template stashes a protected region behind a NUL-delimited key that survives
 # every later regex pass, then is restored verbatim (adapted from Hermes' `\x00SL<n>\x00`).
@@ -151,8 +157,9 @@ HELP_FLAG_TOKENS: frozenset[str] = frozenset({"--help", "-h"})
 # truncated (and reduced to a safe charset in help.py) before it is posted.
 HELP_ECHOED_COMMAND_MAX_LENGTH = 40
 # The commands worth listing to a phone user. The rest (gateway, watcher, service, hook, inbox,
-# threads, spawn, slack-post) are launchd/dev-only, so they are dropped from the Slack listing;
-# asking for one by name (`help inbox`) still renders it, so nothing is hard-blocked.
+# threads, spawn, slack-post, share) are launchd-, dev- or shortcut-only, so they are dropped from
+# the Slack listing; asking for one by name (`help inbox`) still renders it, so nothing is
+# hard-blocked.
 HELP_USER_FACING_COMMANDS: tuple[str, ...] = (
     "sessions",
     "check",
