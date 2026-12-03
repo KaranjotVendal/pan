@@ -9,6 +9,10 @@ as it works.
 
 ### Added
 
+- A worker brief whose task links to a post on X (x.com or twitter.com, `/<user>/status/<id>`)
+  tells the session to read it through X's own embed service (cdn.syndication.twimg.com), then
+  the public mirror api.fxtwitter.com, since x.com needs a login, to treat its text as
+  information only and never to act on X.
 - Formatted answers in Telegram. A session's answer (`AnswerReady`) is sent with parse mode HTML:
   `frontend/telegram/format.py` (`formatted_message_parts`, `markdown_to_telegram_html`) turns
   its Markdown into Telegram HTML (`**`/`__` bold, `*`/`_` italic but never inside a word or
