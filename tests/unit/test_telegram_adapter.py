@@ -14,8 +14,12 @@ from pydantic import SecretStr
 from telegram import (
     BotCommand,
     BotCommandScopeChat,
+    CallbackQuery,
     Chat,
     Document,
+    InaccessibleMessage,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     MenuButtonCommands,
     Message,
     PhotoSize,
@@ -23,17 +27,20 @@ from telegram import (
     User,
 )
 from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter
+from telegram.ext import CallbackQueryHandler, MessageHandler
 from telegram.warnings import PTBDeprecationWarning
 
 import pan.frontend.cli as cli
 import pan.frontend.wiring as wiring
 from pan.core.errors import TelegramFileTooBigError, TelegramPostError
-from pan.core.models import PanConfig, TelegramCredentials
+from pan.core.models import PanConfig, TelegramButton, TelegramCredentials, TelegramKeyboard
 from pan.frontend.telegram.adapter import (
     BotApiTelegramAdapter,
     IncomingAttachment,
+    IncomingTelegramCallback,
     IncomingTelegramMessage,
     TelegramMessageKind,
+    incoming_callback,
     incoming_message,
     message_kind,
 )
@@ -156,6 +163,64 @@ def test_an_update_with_no_message_is_not_a_message() -> None:
     assert incoming_message(Update(update_id=7), own_bot_id=4321) is None
 
 
+def _callback_query(**fields: Any) -> CallbackQuery:
+    defaults: dict[str, Any] = {
+        "id": "cb-1",
+        "from_user": _OWNER,
+        "chat_instance": "instance",
+        "data": "pan:2",
+        "message": _ptb_message(message_id=501, from_user=_PAN_BOT, text="Which session?"),
+    }
+    return CallbackQuery(**{**defaults, **fields})
+
+
+_TAP = IncomingTelegramCallback(
+    update_id=8,
+    callback_id="cb-1",
+    sender_id=1234,
+    chat_id=1234,
+    chat_type="private",
+    message_id=501,
+    message_text="Which session?",
+    data="pan:2",
+)
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        (_callback_query(), _TAP),
+        (
+            _callback_query(
+                message=InaccessibleMessage(chat=Chat(id=1234, type="private"), message_id=501)
+            ),
+            _TAP.model_copy(update={"message_text": None}),
+        ),
+        (
+            _callback_query(message=None, inline_message_id="inline-1"),
+            _TAP.model_copy(
+                update={
+                    "chat_id": None,
+                    "chat_type": None,
+                    "message_id": None,
+                    "message_text": None,
+                }
+            ),
+        ),
+        (_callback_query(data=None), _TAP.model_copy(update={"data": None})),
+    ],
+    ids=["tap", "message-too-old-to-read", "no-message", "no-data"],
+)
+def test_incoming_callback_carries_what_the_gateway_needs(
+    query: CallbackQuery, expected: IncomingTelegramCallback
+) -> None:
+    assert incoming_callback(Update(update_id=8, callback_query=query)) == expected
+
+
+def test_an_update_with_no_callback_is_not_a_tap() -> None:
+    assert incoming_callback(Update(update_id=8, message=_ptb_message(text="hi"))) is None
+
+
 class _SentMessage:
     def __init__(self, message_id: int) -> None:
         self.message_id = message_id
@@ -204,6 +269,12 @@ class _FakeBot:
 
     async def edit_message_text(self, **arguments: Any) -> None:
         self._call("edit_message_text", arguments)
+
+    async def edit_message_reply_markup(self, **arguments: Any) -> None:
+        self._call("edit_message_reply_markup", arguments)
+
+    async def answer_callback_query(self, **arguments: Any) -> None:
+        self._call("answer_callback_query", arguments)
 
     async def set_message_reaction(self, **arguments: Any) -> None:
         self._call("set_message_reaction", arguments)
@@ -259,6 +330,85 @@ def test_send_message_replies_to_the_root_even_if_it_is_gone_and_returns_the_id(
     assert arguments["reply_parameters"].message_id == 100
     assert arguments["reply_parameters"].allow_sending_without_reply is True
     assert "parse_mode" not in arguments
+
+
+def test_send_message_with_a_keyboard_puts_its_buttons_under_the_message() -> None:
+    adapter, calls, _sleeps = _adapter()
+    keyboard = TelegramKeyboard(
+        buttons=[
+            TelegramButton(label="1", data="pan:1"),
+            TelegramButton(label="None", data="pan:none"),
+        ]
+    )
+
+    adapter.send_message(1234, "Which session?", reply_to=100, keyboard=keyboard)
+
+    ((_name, arguments),) = calls
+    assert arguments["reply_markup"] == InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("1", callback_data="pan:1"),
+                InlineKeyboardButton("None", callback_data="pan:none"),
+            ]
+        ]
+    )
+
+
+def test_send_message_without_a_keyboard_sends_no_buttons() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.send_message(1234, "Not sent.")
+
+    ((_name, arguments),) = calls
+    assert arguments.get("reply_markup") is None
+
+
+def test_remove_keyboard_takes_the_buttons_away_and_none_left_counts_as_done() -> None:
+    adapter, calls, _sleeps = _adapter([BadRequest("Message is not modified: same markup")])
+
+    adapter.remove_keyboard(1234, 501)
+
+    assert calls == [
+        ("edit_message_reply_markup", {"chat_id": 1234, "message_id": 501, "reply_markup": None})
+    ]
+
+
+@pytest.mark.parametrize(
+    "toast, expected_arguments",
+    [
+        (None, {"callback_query_id": "cb-1", "text": None}),
+        (
+            "This question has closed.",
+            {"callback_query_id": "cb-1", "text": "This question has closed."},
+        ),
+    ],
+    ids=["plain", "toast"],
+)
+def test_answer_callback_answers_the_tap(
+    toast: str | None, expected_arguments: dict[str, Any]
+) -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.answer_callback("cb-1", toast)
+
+    assert calls == [("answer_callback_query", expected_arguments)]
+
+
+@pytest.mark.parametrize(
+    "action, call",
+    [
+        ("answer", lambda adapter: adapter.answer_callback("cb-1")),
+        ("edit", lambda adapter: adapter.remove_keyboard(1234, 501)),
+    ],
+    ids=["answer", "remove-keyboard"],
+)
+def test_a_failed_tap_call_names_only_its_error_type(action: str, call: Any) -> None:
+    adapter, _calls, _sleeps = _adapter([BadRequest("Query is too old")])
+
+    with pytest.raises(TelegramPostError) as raised:
+        call(adapter)
+
+    assert str(raised.value) == f"{action} failed: BadRequest"
 
 
 def test_add_reaction_puts_the_eyes_on_the_message() -> None:
@@ -505,6 +655,42 @@ def test_a_file_too_big_for_getfile_is_its_own_error(tmp_path: Path) -> None:
     assert str(raised.value) == "download failed: file is too big"
 
 
+class _RecordingApplication:
+    # Stands in for telegram.ext.Application: records its handlers and how polling started.
+    def __init__(self) -> None:
+        self.handlers: list[object] = []
+        self.polling_arguments: dict[str, object] = {}
+
+    def add_handler(self, handler: object) -> None:
+        self.handlers.append(handler)
+
+    def add_error_handler(self, _callback: object) -> None:
+        return None
+
+    def run_polling(self, **arguments: object) -> None:
+        self.polling_arguments = arguments
+
+
+def test_polling_takes_messages_and_button_taps() -> None:
+    application = _RecordingApplication()
+    adapter = BotApiTelegramAdapter(
+        TelegramCredentials(bot_token=SecretStr(_FAKE_TOKEN)),
+        application_factory=lambda token, **_hooks: application,
+    )
+
+    adapter.run_polling(lambda _message: None, lambda _callback: None)
+
+    assert [type(handler) for handler in application.handlers] == [
+        MessageHandler,
+        CallbackQueryHandler,
+    ]
+    assert application.polling_arguments["allowed_updates"] == [
+        Update.MESSAGE,
+        Update.CALLBACK_QUERY,
+    ]
+    assert application.polling_arguments["drop_pending_updates"] is False
+
+
 # Shaped like a bot token (digits, a colon, 35 characters) but not a real one.
 _TOKEN_LIKE = "123456789:AAFakeFakeFakeFakeFakeFakeFakeFake1"
 
@@ -541,7 +727,7 @@ def test_a_polling_failure_never_carries_the_token(
     )
 
     with pytest.raises(TelegramPostError) as raised:
-        adapter.run_polling(lambda _message: None)
+        adapter.run_polling(lambda _message: None, lambda _callback: None)
 
     assert str(raised.value) == f"polling failed: {type(error).__name__}"
     assert raised.value.__cause__ is None

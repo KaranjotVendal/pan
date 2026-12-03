@@ -5,7 +5,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pan.core.errors import TelegramPostError
-from pan.core.models import Conversation, ReplyIndexEntry, ThreadSource
+from pan.core.models import (
+    Conversation,
+    PendingConfirmation,
+    ReplyIndexEntry,
+    TelegramKeyboard,
+    ThreadSource,
+)
 
 FIXED_NOW = datetime(2026, 12, 2, 10, 4, 0, tzinfo=UTC)
 # A private chat's id is its user's id.
@@ -23,17 +29,25 @@ class FixedClock:
 
 
 class SentMessage:
-    def __init__(self, chat_id: int, text: str, reply_to: int | None, message_id: int) -> None:
+    def __init__(
+        self,
+        chat_id: int,
+        text: str,
+        reply_to: int | None,
+        message_id: int,
+        keyboard: TelegramKeyboard | None = None,
+    ) -> None:
         self.chat_id = chat_id
         self.text = text
         self.reply_to = reply_to
         self.message_id = message_id
+        self.keyboard = keyboard
 
 
 class FakeTelegramAdapter:
-    # The TelegramAdapter seam in memory. Sent messages get ids 500, 501, ...; `sent`, `edits`
-    # and `reactions` record every call in order. Set `send_error` or `edit_error` to make that
-    # call fail.
+    # The TelegramAdapter seam in memory. Sent messages get ids 500, 501, ...; `sent`, `edits`,
+    # `reactions`, `removed_keyboards` and `answers` record every call in order. Set an
+    # `*_error` to make that call fail.
     def __init__(self) -> None:
         self.sent: list[SentMessage] = []
         self.edits: list[tuple[int, int, str]] = []
@@ -47,15 +61,36 @@ class FakeTelegramAdapter:
         self.commands_menu_chats: list[int] = []
         self.commands_error: TelegramPostError | None = None
         self.menu_button_error: TelegramPostError | None = None
+        self.removed_keyboards: list[tuple[int, int]] = []
+        self.remove_keyboard_error: TelegramPostError | None = None
+        self.answers: list[tuple[str, str | None]] = []
+        self.answer_error: TelegramPostError | None = None
         self._next_id = 500
 
-    def send_message(self, chat_id: int, text: str, *, reply_to: int | None = None) -> int:
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_to: int | None = None,
+        keyboard: TelegramKeyboard | None = None,
+    ) -> int:
         if self.send_error is not None:
             raise self.send_error
         message_id = self._next_id
         self._next_id += 1
-        self.sent.append(SentMessage(chat_id, text, reply_to, message_id))
+        self.sent.append(SentMessage(chat_id, text, reply_to, message_id, keyboard))
         return message_id
+
+    def remove_keyboard(self, chat_id: int, message_id: int) -> None:
+        if self.remove_keyboard_error is not None:
+            raise self.remove_keyboard_error
+        self.removed_keyboards.append((chat_id, message_id))
+
+    def answer_callback(self, callback_id: str, toast: str | None = None) -> None:
+        if self.answer_error is not None:
+            raise self.answer_error
+        self.answers.append((callback_id, toast))
 
     def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         if self.edit_error is not None:
@@ -135,6 +170,40 @@ class MemoryReplyIndex:
     def roots(self) -> dict[str, str]:
         # Each recorded message id and its root.
         return {entry.message_id: entry.root_id for entry in self.entries}
+
+
+class MemoryPendingConfirmations:
+    # The PendingConfirmations seam in memory, one question per conversation key.
+    def __init__(self, *questions: PendingConfirmation) -> None:
+        self.questions = {question.conversation.key: question for question in questions}
+
+    def get(self, conversation: Conversation) -> PendingConfirmation | None:
+        return self.questions.get(conversation.key)
+
+    def all_pending(self) -> list[PendingConfirmation]:
+        return list(self.questions.values())
+
+    def put(self, pending: PendingConfirmation) -> None:
+        self.questions[pending.conversation.key] = pending
+
+    def mark_answered(
+        self, conversation: Conversation, answered_at: datetime, answer_text: str
+    ) -> None:
+        stored = self.questions.get(conversation.key)
+        if stored is not None:
+            self.questions[conversation.key] = stored.model_copy(
+                update={"answered_at": answered_at, "answer_text": answer_text}
+            )
+
+    def clear_answer(self, conversation: Conversation, asked_at: datetime) -> None:
+        stored = self.questions.get(conversation.key)
+        if stored is not None:
+            self.questions[conversation.key] = stored.model_copy(
+                update={"answered_at": None, "answer_text": None, "asked_at": asked_at}
+            )
+
+    def clear(self, conversation: Conversation) -> None:
+        self.questions.pop(conversation.key, None)
 
 
 class MemoryAttachmentStore:

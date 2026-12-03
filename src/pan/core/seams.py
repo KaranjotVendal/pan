@@ -16,6 +16,7 @@ from pan.core.models import (
     ProjectMap,
     ReplyIndexEntry,
     ReplyMode,
+    TelegramKeyboard,
     Terminal,
     TerminalRead,
     ThreadRecord,
@@ -59,11 +60,25 @@ class TelegramAdapter(Protocol):
     # Plain text only (no parse mode). Failures raise TelegramPostError.
 
     # Send `text` to the chat, as a reply to `reply_to` when given (sent anyway if that message
-    # is gone); returns the sent message's id.
-    def send_message(self, chat_id: int, text: str, *, reply_to: int | None = None) -> int: ...
+    # is gone), with `keyboard`'s buttons under it when given; returns the sent message's id.
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_to: int | None = None,
+        keyboard: TelegramKeyboard | None = None,
+    ) -> int: ...
 
     # Replace a sent message's text; an edit that changes nothing counts as done.
     def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
+
+    # Take a sent message's buttons away; a message with none left counts as done.
+    def remove_keyboard(self, chat_id: int, message_id: int) -> None: ...
+
+    # Answer a button tap (stops the spinner on the person's phone), with `toast` shown briefly
+    # when given.
+    def answer_callback(self, callback_id: str, toast: str | None = None) -> None: ...
 
     # pan's acknowledgement on the person's message (the eyes reaction).
     def add_reaction(self, chat_id: int, message_id: int) -> None: ...
