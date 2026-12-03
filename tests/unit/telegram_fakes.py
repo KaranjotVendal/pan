@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,6 +43,10 @@ class FakeTelegramAdapter:
         self.reaction_error: TelegramPostError | None = None
         self.downloads: list[tuple[str, Path]] = []
         self.download_error: TelegramPostError | None = None
+        self.chat_commands: list[tuple[int, list[tuple[str, str]]]] = []
+        self.commands_menu_chats: list[int] = []
+        self.commands_error: TelegramPostError | None = None
+        self.menu_button_error: TelegramPostError | None = None
         self._next_id = 500
 
     def send_message(self, chat_id: int, text: str, *, reply_to: int | None = None) -> int:
@@ -67,6 +71,16 @@ class FakeTelegramAdapter:
         if self.download_error is not None:
             raise self.download_error
         self.downloads.append((file_id, destination))
+
+    def set_chat_commands(self, chat_id: int, commands: Sequence[tuple[str, str]]) -> None:
+        if self.commands_error is not None:
+            raise self.commands_error
+        self.chat_commands.append((chat_id, list(commands)))
+
+    def show_commands_menu(self, chat_id: int) -> None:
+        if self.menu_button_error is not None:
+            raise self.menu_button_error
+        self.commands_menu_chats.append(chat_id)
 
     def texts(self) -> list[str]:
         return [message.text for message in self.sent]

@@ -6,14 +6,22 @@ import re
 import sys
 import time
 import warnings
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import BaseModel
-from telegram import Bot, Message, ReplyParameters, Update
+from telegram import (
+    Bot,
+    BotCommand,
+    BotCommandScopeChat,
+    MenuButtonCommands,
+    Message,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 from telegram.warnings import PTBDeprecationWarning
@@ -316,6 +324,22 @@ class BotApiTelegramAdapter:
             await bot.set_message_reaction(chat_id=chat_id, message_id=message_id, reaction=_EYES)
 
         self._call("reaction", react)
+
+    def set_chat_commands(self, chat_id: int, commands: Sequence[tuple[str, str]]) -> None:
+        bot_commands = [BotCommand(name, description) for name, description in commands]
+
+        async def set_commands(bot: Bot) -> None:
+            await bot.set_my_commands(
+                commands=bot_commands, scope=BotCommandScopeChat(chat_id=chat_id)
+            )
+
+        self._call("commands", set_commands)
+
+    def show_commands_menu(self, chat_id: int) -> None:
+        async def set_menu_button(bot: Bot) -> None:
+            await bot.set_chat_menu_button(chat_id=chat_id, menu_button=MenuButtonCommands())
+
+        self._call("menu button", set_menu_button)
 
     def download_file(self, file_id: str, destination: Path) -> None:
         # getFile, then the download into `destination` (already 0600, reserved by the

@@ -22,11 +22,16 @@ from pan.frontend.telegram.adapter import (
 from pan.frontend.telegram.render import (
     ATTACHED_FILE_LINE,
     DOWNLOAD_FAILED_REPLY,
+    NEW_COMMAND_WITHOUT_REQUEST_REPLY,
     OVERSIZE_REPLY,
     UNSUPPORTED_MEDIA_REPLY,
     message_parts,
 )
-from pan.utils.config import TELEGRAM_ATTACHMENT_MAX_BYTES, TELEGRAM_DIRECTIVE_FLAGS_FOOTER
+from pan.utils.config import (
+    TELEGRAM_ATTACHMENT_MAX_BYTES,
+    TELEGRAM_COMMANDS,
+    TELEGRAM_DIRECTIVE_FLAGS_FOOTER,
+)
 from pan.utils.logging import initialise_logger
 
 logger = initialise_logger(__name__)
@@ -70,6 +75,42 @@ _NEW_REQUEST = re.compile(r"^new\s*:", re.IGNORECASE)
 
 def starts_new_request(text: str) -> bool:
     return _NEW_REQUEST.match(text) is not None
+
+
+# A command from the bot's menu at the start of a message: `/check`, also as `/check@<bot
+# username>`, any letter case, then whitespace or the end.
+_MENU_COMMAND = re.compile(r"^/(?P<name>[a-z]+)(?:@(?P<addressed>\w+))?(?=\s|$)\s*", re.IGNORECASE)
+# The words each menu command stands for (TELEGRAM_COMMANDS); /help is answered as help.
+_MENU_COMMAND_WORDS = {"new": "new:", "check": "check", "done": "done", "sessions": "sessions"}
+_NEW_REQUEST_WORDS = _MENU_COMMAND_WORDS["new"]
+
+
+def menu_command(text: str, bot_username: str | None) -> tuple[str, str] | None:
+    # A leading menu command as (the words it stands for, the rest of the text as typed); None
+    # for any other text, an unknown command, or one addressed to another bot.
+    match = _MENU_COMMAND.match(text)
+    if match is None:
+        return None
+    words = _MENU_COMMAND_WORDS.get(match["name"].lower())
+    if words is None:
+        return None
+    addressed = match["addressed"]
+    if addressed is not None and (
+        bot_username is None or addressed.lower() != bot_username.lower()
+    ):
+        return None
+    return words, text[match.end() :]
+
+
+def menu_command_as_words(text: str, bot_username: str | None) -> str:
+    # `/check` as `check`, `/new fix x` as `new: fix x`, `/done --discard` as `done --discard`,
+    # so the orchestrator and the gates see what the person would have typed. Anything else is
+    # kept as it is.
+    command = menu_command(text, bot_username)
+    if command is None:
+        return text
+    words, rest = command
+    return f"{words} {rest}" if rest else words
 
 
 # A record in one of these states has no live session, so its request's files may be pruned.
@@ -130,6 +171,18 @@ class TelegramGateway:
         except OSError as e:
             logger.warning(f"telegram gateway could not prune attachments: {type(e).__name__}")
 
+    def set_up_command_menu(self) -> None:
+        # At start: the bot's commands (TELEGRAM_COMMANDS) in the owner's private chat only, and
+        # its menu button showing them (a private chat's id is its user's id). A failure is
+        # logged only: the commands still work when typed.
+        try:
+            self._adapter.set_chat_commands(self._owner_user_id, TELEGRAM_COMMANDS)
+            self._adapter.show_commands_menu(self._owner_user_id)
+        except TelegramPostError as e:
+            logger.warning(f"telegram gateway could not set the command menu: {e}")
+            return
+        logger.info("telegram gateway set the command menu")
+
     def handle_message(self, message: IncomingTelegramMessage) -> None:
         if self._is_echo(message):
             logger.info(f"telegram gateway dropped pan's own message update={message.update_id}")
@@ -165,6 +218,12 @@ class TelegramGateway:
 
     def _handle_text(self, message: IncomingTelegramMessage, typed_text: str) -> None:
         text = without_leading_mention(typed_text, message.bot_username)
+        if menu_command(text, message.bot_username) == (_NEW_REQUEST_WORDS, ""):
+            # /new with no request: a hint, and nothing for the orchestrator.
+            self._reply(message, NEW_COMMAND_WITHOUT_REQUEST_REPLY)
+            logger.info(f"telegram gateway answered an empty /new update={message.update_id}")
+            return
+        text = menu_command_as_words(text, message.bot_username)
         help_request = telegram_help_request(text)
         if help_request is not None:
             # The single exception to "the gateway is dumb", as in Slack: help is read-only and
@@ -198,7 +257,10 @@ class TelegramGateway:
                 f"size={attachment.file_size}"
             )
             return
-        caption = without_leading_mention(message.caption or "", message.bot_username)
+        caption = menu_command_as_words(
+            without_leading_mention(message.caption or "", message.bot_username),
+            message.bot_username,
+        )
         root_id, is_thread_reply = self._root_of(message, caption)
         conversation = Conversation.telegram(root_id, message.chat_id)
         path = None

@@ -11,7 +11,17 @@ from typing import Any, Self
 
 import pytest
 from pydantic import SecretStr
-from telegram import Chat, Document, Message, PhotoSize, Update, User
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    Chat,
+    Document,
+    MenuButtonCommands,
+    Message,
+    PhotoSize,
+    Update,
+    User,
+)
 from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter
 from telegram.warnings import PTBDeprecationWarning
 
@@ -198,6 +208,14 @@ class _FakeBot:
     async def set_message_reaction(self, **arguments: Any) -> None:
         self._call("set_message_reaction", arguments)
 
+    async def set_my_commands(self, **arguments: Any) -> bool:
+        self._call("set_my_commands", arguments)
+        return True
+
+    async def set_chat_menu_button(self, **arguments: Any) -> bool:
+        self._call("set_chat_menu_button", arguments)
+        return True
+
     async def get_file(self, file_id: str) -> _FakeFile:
         self._call("get_file", {"file_id": file_id})
         return _FakeFile(self.download_error)
@@ -251,6 +269,49 @@ def test_add_reaction_puts_the_eyes_on_the_message() -> None:
     assert calls == [
         ("set_message_reaction", {"chat_id": 1234, "message_id": 100, "reaction": "\N{EYES}"})
     ]
+
+
+def test_set_chat_commands_sets_the_commands_for_that_chat_only() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.set_chat_commands(1234, [("check", "Where it has got to"), ("done", "Close it")])
+
+    ((name, arguments),) = calls
+    assert name == "set_my_commands"
+    assert arguments["commands"] == [
+        BotCommand("check", "Where it has got to"),
+        BotCommand("done", "Close it"),
+    ]
+    assert arguments["scope"] == BotCommandScopeChat(chat_id=1234)
+
+
+def test_show_commands_menu_sets_the_chats_menu_button_to_the_commands() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.show_commands_menu(1234)
+
+    assert calls == [
+        ("set_chat_menu_button", {"chat_id": 1234, "menu_button": MenuButtonCommands()})
+    ]
+
+
+@pytest.mark.parametrize(
+    "set_up, expected_action",
+    [
+        (lambda adapter: adapter.set_chat_commands(1234, [("check", "Check")]), "commands"),
+        (lambda adapter: adapter.show_commands_menu(1234), "menu button"),
+    ],
+    ids=["commands", "menu-button"],
+)
+def test_a_failed_command_menu_call_names_only_its_error_type(
+    set_up: Any, expected_action: str
+) -> None:
+    adapter, _calls, _sleeps = _adapter([NetworkError(f"failed with {_FAKE_TOKEN}")])
+
+    with pytest.raises(TelegramPostError) as raised:
+        set_up(adapter)
+
+    assert str(raised.value) == f"{expected_action} failed: NetworkError"
 
 
 def test_an_edit_that_changes_nothing_counts_as_done() -> None:

@@ -9,6 +9,16 @@ as it works.
 
 ### Added
 
+- A Telegram command menu. When `pan telegram-gateway` starts it sets the bot's commands for the
+  owner's private chat only (`BotCommandScopeChat`) and the chat's menu button to the command
+  list: `/new`, `/check`, `/done`, `/sessions`, `/help` (`TELEGRAM_COMMANDS` in
+  `utils/config.py`, through the new `TelegramAdapter.set_chat_commands` and
+  `show_commands_menu`); a failure is logged and the gateway keeps running. The gateway rewrites
+  a leading menu command, also as `/<command>@<bot username>` and in any letter case, to the
+  words it stands for before help and `new:` are read, for text and captions alike: `/new <text>`
+  to `new: <text>`, `/check`, `/done` and `/sessions` to their words, the rest kept as typed.
+  `/new` alone gets "Write the request after /new." and appends nothing. Unknown commands, and
+  commands addressed to another bot, pass through unchanged.
 - `pan share <url> [--note <text>]` and `pan share --stdin` (`frontend/share.py`): share a link from
   an iPhone (a Shortcuts "Run Script Over SSH" action on a key forced to `pan share --stdin`) and
   have pan handle it like an `@pan` message. It posts "Shared from phone: <url>" with the note

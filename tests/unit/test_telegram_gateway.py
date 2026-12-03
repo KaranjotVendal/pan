@@ -25,10 +25,11 @@ from pan.frontend.telegram.adapter import (
 from pan.frontend.telegram.gateway import TelegramGateway, live_tied_conversations
 from pan.frontend.telegram.render import (
     DOWNLOAD_FAILED_REPLY,
+    NEW_COMMAND_WITHOUT_REQUEST_REPLY,
     OVERSIZE_REPLY,
     UNSUPPORTED_MEDIA_REPLY,
 )
-from pan.utils.config import TELEGRAM_ATTACHMENT_MAX_BYTES
+from pan.utils.config import TELEGRAM_ATTACHMENT_MAX_BYTES, TELEGRAM_COMMANDS
 
 
 class _RecordingInbox:
@@ -528,3 +529,129 @@ def test_live_tied_conversations_are_the_tied_ones_still_running() -> None:
             ]
 
     assert live_tied_conversations(_Records()) == [running, idle]
+
+
+def test_the_command_menu_is_set_for_the_owners_chat_only() -> None:
+    gateway, adapter, _inbox, _reply_index = _gateway()
+
+    gateway.set_up_command_menu()
+
+    assert adapter.chat_commands == [(OWNER_CHAT_ID, list(TELEGRAM_COMMANDS))]
+    assert adapter.commands_menu_chats == [OWNER_CHAT_ID]
+    assert [name for name, _description in TELEGRAM_COMMANDS] == [
+        "new",
+        "check",
+        "done",
+        "sessions",
+        "help",
+    ]
+
+
+@pytest.mark.parametrize(
+    "failing_call", ["commands_error", "menu_button_error"], ids=["commands", "menu-button"]
+)
+def test_a_command_menu_that_cannot_be_set_is_logged_and_the_gateway_keeps_going(
+    failing_call: str,
+) -> None:
+    adapter = FakeTelegramAdapter()
+    setattr(adapter, failing_call, TelegramPostError("commands failed: NetworkError"))
+    gateway, _adapter, inbox, _reply_index = _gateway(adapter=adapter)
+
+    gateway.set_up_command_menu()
+    gateway.handle_message(_message())
+
+    assert [item.id for item in inbox.items] == ["telegram-9001"]
+
+
+@pytest.mark.parametrize(
+    "text, expected_text, expected_root",
+    [
+        ("/new fix x", "new: fix x", "130"),
+        ("/NEW fix x", "new: fix x", "130"),
+        ("/new@pan_test_bot fix x", "new: fix x", "130"),
+        ("/new@Pan_Test_Bot   fix x", "new: fix x", "130"),
+        ("/new\nfix x\nand the csv", "new: fix x\nand the csv", "130"),
+        ("@pan /new fix x", "new: fix x", "130"),
+        ("/check", "check", "200"),
+        ("/check@pan_test_bot", "check", "200"),
+        ("/Check", "check", "200"),
+        ("/done", "done", "200"),
+        ("/done --discard", "done --discard", "200"),
+        ("/sessions", "sessions", "200"),
+        ("/SESSIONS@PAN_TEST_BOT", "sessions", "200"),
+        ("/deploy now", "/deploy now", "200"),
+        ("/checkout main", "/checkout main", "200"),
+        ("/check@another_bot", "/check@another_bot", "200"),
+        ("please /check", "please /check", "200"),
+    ],
+    ids=[
+        "new",
+        "new-any-case",
+        "new-bot-username",
+        "new-bot-username-any-case",
+        "new-multiline",
+        "new-after-mention",
+        "check",
+        "check-bot-username",
+        "check-any-case",
+        "done",
+        "done-rest-kept",
+        "sessions",
+        "sessions-any-case",
+        "unknown-command-unchanged",
+        "longer-name-unchanged",
+        "another-bot-unchanged",
+        "not-leading-unchanged",
+    ],
+)
+def test_a_menu_command_reaches_the_inbox_as_the_words_it_stands_for(
+    text: str, expected_text: str, expected_root: str
+) -> None:
+    gateway, _adapter, inbox, _reply_index = _gateway(_index_with_two_requests())
+
+    gateway.handle_message(_message(message_id=130, text=text, bot_username="pan_test_bot"))
+
+    (item,) = inbox.items
+    assert item.raw_text == expected_text
+    assert item.conversation == Conversation.telegram(expected_root, OWNER_CHAT_ID)
+
+
+@pytest.mark.parametrize("text", ["/new", "/new@pan_test_bot", "  /NEW  "])
+def test_new_without_a_request_gets_a_hint_and_reaches_nothing(text: str) -> None:
+    gateway, adapter, inbox, reply_index = _gateway()
+
+    gateway.handle_message(_message(text=text, bot_username="pan_test_bot"))
+
+    assert inbox.items == []
+    assert adapter.reactions == []
+    assert [(sent.text, sent.reply_to) for sent in adapter.sent] == [
+        (NEW_COMMAND_WITHOUT_REQUEST_REPLY, 100)
+    ]
+    assert reply_index.entries == []
+
+
+@pytest.mark.parametrize(
+    "caption, expected_text, expected_root",
+    [
+        ("/new look at this", "new: look at this\nAttached file: {path}", "130"),
+        ("/new", "new:\nAttached file: {path}", "130"),
+        ("/check@pan_test_bot", "check\nAttached file: {path}", "100"),
+    ],
+    ids=["new-with-request", "new-alone", "check"],
+)
+def test_a_caption_command_is_rewritten_like_text(
+    caption: str, expected_text: str, expected_root: str
+) -> None:
+    attachments = MemoryAttachmentStore()
+    gateway, _adapter, inbox, _reply_index = _gateway(
+        _index_with_a_request(), attachments=attachments
+    )
+
+    gateway.handle_message(
+        _attachment_message(message_id=130, caption=caption, bot_username="pan_test_bot")
+    )
+
+    (path,) = attachments.files
+    (item,) = inbox.items
+    assert item.raw_text == expected_text.format(path=path)
+    assert item.conversation == Conversation.telegram(expected_root, OWNER_CHAT_ID)

@@ -29,6 +29,8 @@ UNSUPPORTED_MEDIA_REPLY = (
 # The replies to a photo or file pan does not take: too big, or the download failed.
 OVERSIZE_REPLY = "That file is over 20 MB; send a link instead."
 DOWNLOAD_FAILED_REPLY = "I couldn't download that file; please send it again."
+# The reply to /new with nothing after it (no request is started).
+NEW_COMMAND_WITHOUT_REQUEST_REPLY = "Write the request after /new."
 # The line each downloaded file adds to the inbox item, after the caption.
 ATTACHED_FILE_LINE = "Attached file: {path}"
 
