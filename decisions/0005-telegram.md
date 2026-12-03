@@ -18,7 +18,7 @@ what Telegram adds and where it goes.
   how the CLI tells a chat from a Slack channel (`Conversation.for_place`), so no `--source` flag
   is needed. The drained-log gates compare whole conversations, so an item from one chat never
   passes a gate named with another chat or a Slack channel.
-- **Requests instead of threads.** Telegram has no threads. `data/reply_index.py` (`ReplyIndex`
+- **Requests instead of threads.** A private chat has no threads (unless Threaded Mode is on, below). `data/reply_index.py` (`ReplyIndex`
   seam, `FileReplyIndex` over `reply_index.jsonl` next to the thread map, 30 days, at most 5000
   entries) maps each message pan saw or sent to its request's root, and keeps each chat's latest
   request in `reply_index_latest.json`, under the same lock. Only the person's message moves it,
@@ -54,6 +54,26 @@ what Telegram adds and where it goes.
   the open-question check. A refused tap gets the toast "This question has closed."; every tap is
   answered so the client's spinner stops. A tap records nothing in the reply index and does not
   move the latest request, as a typed reply in an existing request does not.
+- **One thread per request (Threaded Mode).** With the bot's Threaded Mode on (in @BotFather:
+  the bot's settings, Threaded Mode, letting users create threads), Telegram opens a thread of
+  the private chat for each new chat the person starts, and pan makes each thread one request:
+  id `topic-<message_thread_id>`, place `tg:<chat id>` as before, so every command line stays the
+  same and the reporter tells a thread from a root message by the id alone. The gateway reads the
+  mode once at start (getMe's `has_topics_enabled`); off, unreadable, or a message without a
+  thread id: everything works as without threads. In a thread every message continues the
+  thread's request whatever it replies to; the chat's latest pointer is not used and `new:` is
+  passed on as typed (a new request is a new thread, the natural Telegram way). Whether a message
+  continues a request is the reply index's call: a topic request is open in its own slot of
+  `reply_index_latest.json` from the person's message until `pan done` closes it (and while the
+  index still holds a message of it), so the thread's next message after `done` starts a new
+  request under the same id; the thread map (a new session ties a new record), the attachments
+  (the folder is made again) and the open question (keyed by the conversation) need nothing new
+  for a reused id. Telegram's "topic created" service message is not a request: the gateway keeps
+  the thread's name in `reply_index_topics.json` (newest 1000). Everything pan sends for a topic
+  request goes into its thread (`message_thread_id`, no reply-to), the gateway's own replies
+  included. `pan done` reports the same events as before; on those that end a request (session
+  closed, no session, desk session untied) the Telegram reporter renames the thread "Done: <its
+  name>" (editForumTopic, cut to 128 characters), logging a failure only. pan creates no threads.
 - **A separate process.** `pan telegram-gateway` (launchd agent `com.pan.telegram`) runs long
   polling next to the Slack gateway instead of inside it, so either restarts without the other
   and a Telegram-only setup needs no Slack tokens. `pan service install` installs it only when

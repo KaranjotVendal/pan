@@ -38,6 +38,10 @@ OVERSIZE_REPLY = "That file is over 20 MB; send a link instead."
 DOWNLOAD_FAILED_REPLY = "I couldn't download that file; please send it again."
 # The reply to /new with nothing after it (no request is started).
 NEW_COMMAND_WITHOUT_REQUEST_REPLY = "Write the request after /new."
+# A thread (topic request) closed by `done` is renamed "Done: <its name>"; the fallback stands in
+# for a name pan never saw (the thread was opened while the gateway was not running).
+DONE_TOPIC_PREFIX = "Done: "
+DONE_TOPIC_FALLBACK_NAME = "pan request"
 # The line each downloaded file adds to the inbox item, after the caption.
 ATTACHED_FILE_LINE = "Attached file: {path}"
 

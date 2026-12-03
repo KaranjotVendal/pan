@@ -199,6 +199,30 @@ def test_conversation_telegram_chat_id_needs_a_telegram_place(conversation: Conv
         conversation.telegram_chat_id()
 
 
+def test_a_telegram_topic_conversation_is_its_thread_in_the_chat() -> None:
+    conversation = Conversation.telegram_topic(57, 4242)
+
+    assert conversation == Conversation(
+        source=ThreadSource.TELEGRAM, id="topic-57", place="tg:4242"
+    )
+    assert conversation.telegram_chat_id() == 4242
+    assert conversation.telegram_topic_id() == 57
+
+
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        Conversation.telegram("17", 4242),
+        Conversation.slack("topic-57", "C0001"),
+        Conversation(source=ThreadSource.TELEGRAM, id="topic-x", place="tg:4242"),
+        Conversation(source=ThreadSource.TELEGRAM, id="topic-", place="tg:4242"),
+    ],
+    ids=["root-message-request", "slack-thread", "not-a-number", "no-number"],
+)
+def test_any_other_conversation_names_no_telegram_topic(conversation: Conversation) -> None:
+    assert conversation.telegram_topic_id() is None
+
+
 def test_pan_config_has_no_telegram_unless_configured() -> None:
     raw = {
         "orchestrator": {"cwd": "/tmp/pan", "worktree_base": "/tmp/wt"},

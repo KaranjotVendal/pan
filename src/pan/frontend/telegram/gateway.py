@@ -174,6 +174,9 @@ class TelegramGateway:
     # its parent belongs to (the reply index); a parent the index does not know becomes the
     # root. Every message is addressed to pan, so every item counts as mentioned. A tap on a
     # button under pan's question becomes the same item the typed answer would (handle_callback).
+    # With the bot's Threaded Mode on (read_topic_mode), a message in a thread of the chat
+    # belongs to that thread's request (Conversation.telegram_topic) whatever it says or
+    # replies to, and the gateway's own replies to it go into the thread.
     def __init__(
         self,
         adapter: TelegramAdapter,
@@ -199,6 +202,19 @@ class TelegramGateway:
         # handled in a worker thread.
         self._picked_questions: OrderedDict[tuple[int, int], None] = OrderedDict()
         self._picked_lock = threading.Lock()
+        # Off until read_topic_mode finds the bot's Threaded Mode on.
+        self._topics_enabled = False
+
+    def read_topic_mode(self) -> None:
+        # At start: whether the bot's Threaded Mode is on (getMe). A failure to read it leaves
+        # topics off, so every message is handled as without threads.
+        try:
+            self._topics_enabled = self._adapter.topics_enabled()
+        except TelegramPostError as e:
+            self._topics_enabled = False
+            logger.warning(f"telegram gateway could not read topic mode, topics off: {e}")
+            return
+        logger.info(f"telegram gateway topic mode read topics={self._topics_enabled}")
 
     def prune_attachments(self) -> None:
         # At start and then every ATTACHMENT_PRUNE_INTERVAL_SECONDS: delete attachment folders
@@ -235,6 +251,8 @@ class TelegramGateway:
             self._handle_text(message, message.text)
         elif message.kind in _ATTACHMENT_KINDS and message.attachment is not None:
             self._handle_attachment(message, message.attachment)
+        elif message.kind is TelegramMessageKind.TOPIC_CREATED:
+            self._record_topic_name(message)
         elif message.kind in _UNSUPPORTED_KINDS:
             self._reply(message, UNSUPPORTED_MEDIA_REPLY)
             logger.info(
@@ -385,9 +403,49 @@ class TelegramGateway:
                 f"named={help_request.command is not None}"
             )
             return
-        root_id, is_thread_reply = self._root_of(message, text)
-        conversation = Conversation.telegram(root_id, message.chat_id)
+        conversation, is_thread_reply = self._conversation_of(message, text)
         self._accept(message, conversation, text, is_thread_reply=is_thread_reply)
+
+    def _record_topic_name(self, message: IncomingTelegramMessage) -> None:
+        # A new thread of the chat is no request: its name is kept for `done` to rename it, and
+        # nothing reaches the inbox. Never logs the name.
+        topic = self._topic_of(message)
+        if topic is None or message.topic_name is None:
+            logger.info(
+                f"telegram gateway ignored a new thread update={message.update_id} "
+                f"topics={self._topics_enabled}"
+            )
+            return
+        try:
+            self._reply_index.record_topic_name(topic, message.topic_name)
+        except OSError as e:
+            logger.warning(
+                f"telegram gateway could not record a thread's name update={message.update_id}: "
+                f"{type(e).__name__}"
+            )
+            return
+        logger.info(
+            f"telegram gateway recorded a new thread update={message.update_id} "
+            f"conversation={topic.key}"
+        )
+
+    def _topic_of(self, message: IncomingTelegramMessage) -> Conversation | None:
+        # The request a message in a thread belongs to, with topics on; None otherwise.
+        if not self._topics_enabled or message.thread_id is None:
+            return None
+        return Conversation.telegram_topic(message.thread_id, message.chat_id)
+
+    def _conversation_of(
+        self, message: IncomingTelegramMessage, text: str
+    ) -> tuple[Conversation, bool]:
+        # The request the message belongs to, and whether it continues one. In a thread (topics
+        # on): the thread's request, continued once the person has written in it since it was
+        # last closed (`done`). Otherwise as without threads (_root_of).
+        topic = self._topic_of(message)
+        if topic is not None:
+            return topic, self._reply_index.topic_request_open(topic)
+        root_id, is_thread_reply = self._root_of(message, text)
+        return Conversation.telegram(root_id, message.chat_id), is_thread_reply
 
     def _handle_attachment(
         self, message: IncomingTelegramMessage, attachment: IncomingAttachment
@@ -409,8 +467,7 @@ class TelegramGateway:
             without_leading_mention(message.caption or "", message.bot_username),
             message.bot_username,
         )
-        root_id, is_thread_reply = self._root_of(message, caption)
-        conversation = Conversation.telegram(root_id, message.chat_id)
+        conversation, is_thread_reply = self._conversation_of(message, caption)
         path = None
         try:
             path = self._attachments.new_file(conversation, attachment.file_name)
@@ -491,9 +548,14 @@ class TelegramGateway:
 
     def _reply(self, message: IncomingTelegramMessage, text: str) -> None:
         # A reply outside any request (help, text only): not recorded in the reply index, so a
-        # reply to it starts a request of its own. A failure is logged and dropped.
+        # reply to it starts a request of its own. Into the message's thread with topics on. A
+        # failure is logged and dropped.
+        topic = self._topic_of(message)
+        thread_id = topic.telegram_topic_id() if topic is not None else None
         try:
             for part in message_parts(text):
-                self._adapter.send_message(message.chat_id, part, reply_to=message.message_id)
+                self._adapter.send_message(
+                    message.chat_id, part, reply_to=message.message_id, thread_id=thread_id
+                )
         except TelegramPostError as e:
             logger.warning(f"telegram gateway reply failed update={message.update_id}: {e}")

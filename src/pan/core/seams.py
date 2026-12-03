@@ -60,7 +60,8 @@ class TelegramAdapter(Protocol):
     # Plain text only (no parse mode). Failures raise TelegramPostError.
 
     # Send `text` to the chat, as a reply to `reply_to` when given (sent anyway if that message
-    # is gone), with `keyboard`'s buttons under it when given; returns the sent message's id.
+    # is gone), into the thread `thread_id` when given, with `keyboard`'s buttons under it when
+    # given; returns the sent message's id.
     def send_message(
         self,
         chat_id: int,
@@ -68,7 +69,15 @@ class TelegramAdapter(Protocol):
         *,
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
+        thread_id: int | None = None,
     ) -> int: ...
+
+    # Whether the bot's Threaded Mode is on (getMe's has_topics_enabled): each new chat the
+    # person opens is then a thread of the private chat.
+    def topics_enabled(self) -> bool: ...
+
+    # Rename a thread of the chat; a name it already has counts as done.
+    def rename_topic(self, chat_id: int, thread_id: int, name: str) -> None: ...
 
     # Replace a sent message's text; an edit that changes nothing counts as done.
     def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
@@ -310,11 +319,22 @@ class ReplyIndex(Protocol):
     def latest_root(self, source: ThreadSource, place: str) -> str | None: ...
 
     # Forget the chat's newest request when it is `conversation` (`pan done`), so the next
-    # plain message starts a new one. Raises OSError when it cannot write.
+    # plain message starts a new one; for a topic request, close it, so the thread's next
+    # message starts a new one. Raises OSError when it cannot write.
     def forget_latest(self, conversation: Conversation) -> None: ...
 
+    # For a topic request (Conversation.telegram_topic): the person has written in its thread
+    # since it was last closed. False for any other conversation.
+    def topic_request_open(self, conversation: Conversation) -> bool: ...
+
+    # A thread's name, kept for `done` to rename the thread. Raises OSError when it cannot write.
+    def record_topic_name(self, conversation: Conversation, name: str) -> None: ...
+
+    def topic_name(self, conversation: Conversation) -> str | None: ...
+
     # Record `message_id` as part of `conversation` (its root is the conversation's id); the
-    # person's first message of a root (never pan's) makes it the chat's newest request.
+    # person's first message of a root (never pan's) makes it the chat's newest request, and
+    # the person's message in a closed topic request opens it (never the chat's newest).
     def record(
         self, conversation: Conversation, message_id: str, *, sent_by_pan: bool, now: datetime
     ) -> None: ...

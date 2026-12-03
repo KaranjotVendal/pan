@@ -9,6 +9,28 @@ as it works.
 
 ### Added
 
+- One thread per request in Telegram, when the bot's Threaded Mode is on (set in @BotFather).
+  The Telegram gateway reads it once at start (`TelegramAdapter.topics_enabled`, getMe's
+  `has_topics_enabled`; a failure to read it means off, logged). With it on, a message carrying a
+  `message_thread_id` belongs to the request `Conversation.telegram_topic(<thread id>, <chat
+  id>)`, id `topic-<thread id>` and place `tg:<chat id>`, whatever it says or replies to (plain,
+  swipe-reply, caption, menu command); the chat's latest-request pointer is not used and `new:`
+  there is passed on as typed. `is_thread_reply` is false only for the person's first message in
+  the thread since it was last closed: the reply index keeps a topic request open in a slot of its
+  own in `reply_index_latest.json` (`ReplyIndex.topic_request_open`), opened by the person's
+  message and closed by `pan done` (`forget_latest`), so a later message in the same thread starts
+  a new request under the same id. Telegram's `forum_topic_created` message (new
+  `TelegramMessageKind.TOPIC_CREATED`) appends nothing: the gateway keeps the thread's name in
+  `reply_index_topics.json` (`ReplyIndex.record_topic_name`, newest 1000). The Telegram reporter
+  sends everything for a topic request into its thread (`send_message(..., thread_id=...)`, no
+  reply-to); the gateway's own replies (help, the `/new` hint, oversize, unsupported media) to a
+  message in a thread go into that thread. When `pan done` ends a topic request (the session
+  closed, no session, or a desk session untied) the reporter renames the thread "Done: <its
+  name>" (`TelegramAdapter.rename_topic`, editForumTopic; "Done: pan request" when the name is
+  unknown; cut to 128 characters); a failed rename is logged only. Taps on questions in a thread
+  find their request through the reply index as before. Messages without a thread id, and every
+  message with Threaded Mode off, are handled exactly as before.
+
 - A Telegram command menu. When `pan telegram-gateway` starts it sets the bot's commands for the
   owner's private chat only (`BotCommandScopeChat`) and the chat's menu button to the command
   list: `/new`, `/check`, `/done`, `/sessions`, `/help` (`TELEGRAM_COMMANDS` in

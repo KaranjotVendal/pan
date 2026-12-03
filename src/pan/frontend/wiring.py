@@ -178,6 +178,7 @@ class Wiring:
         )
         # Before polling starts, so these calls open the bot for themselves (the adapter shares
         # the polling bot only once polling runs).
+        gateway.read_topic_mode()
         gateway.set_up_command_menu()
         gateway.prune_attachments()
         pruning = PeriodicSweep(gateway.prune_attachments, ATTACHMENT_PRUNE_INTERVAL_SECONDS)

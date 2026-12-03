@@ -36,18 +36,20 @@ class SentMessage:
         reply_to: int | None,
         message_id: int,
         keyboard: TelegramKeyboard | None = None,
+        thread_id: int | None = None,
     ) -> None:
         self.chat_id = chat_id
         self.text = text
         self.reply_to = reply_to
         self.message_id = message_id
         self.keyboard = keyboard
+        self.thread_id = thread_id
 
 
 class FakeTelegramAdapter:
     # The TelegramAdapter seam in memory. Sent messages get ids 500, 501, ...; `sent`, `edits`,
-    # `reactions`, `removed_keyboards` and `answers` record every call in order. Set an
-    # `*_error` to make that call fail.
+    # `reactions`, `removed_keyboards`, `answers` and `renamed_topics` record every call in
+    # order. `topics` is what topics_enabled answers. Set an `*_error` to make that call fail.
     def __init__(self) -> None:
         self.sent: list[SentMessage] = []
         self.edits: list[tuple[int, int, str]] = []
@@ -65,6 +67,10 @@ class FakeTelegramAdapter:
         self.remove_keyboard_error: TelegramPostError | None = None
         self.answers: list[tuple[str, str | None]] = []
         self.answer_error: TelegramPostError | None = None
+        self.topics = False
+        self.topics_error: TelegramPostError | None = None
+        self.renamed_topics: list[tuple[int, int, str]] = []
+        self.rename_error: TelegramPostError | None = None
         self._next_id = 500
 
     def send_message(
@@ -74,13 +80,24 @@ class FakeTelegramAdapter:
         *,
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
+        thread_id: int | None = None,
     ) -> int:
         if self.send_error is not None:
             raise self.send_error
         message_id = self._next_id
         self._next_id += 1
-        self.sent.append(SentMessage(chat_id, text, reply_to, message_id, keyboard))
+        self.sent.append(SentMessage(chat_id, text, reply_to, message_id, keyboard, thread_id))
         return message_id
+
+    def topics_enabled(self) -> bool:
+        if self.topics_error is not None:
+            raise self.topics_error
+        return self.topics
+
+    def rename_topic(self, chat_id: int, thread_id: int, name: str) -> None:
+        if self.rename_error is not None:
+            raise self.rename_error
+        self.renamed_topics.append((chat_id, thread_id, name))
 
     def remove_keyboard(self, chat_id: int, message_id: int) -> None:
         if self.remove_keyboard_error is not None:
@@ -127,6 +144,9 @@ class MemoryReplyIndex:
         self.entries: list[ReplyIndexEntry] = []
         # Each chat's newest request, set by the person's first message of a root.
         self.latest: dict[tuple[ThreadSource, str], str] = {}
+        # The topic requests open now (by key): opened by the person's message, ended by done.
+        self.open_topics: set[str] = set()
+        self.topic_names: dict[str, str] = {}
         self.forgotten: list[Conversation] = []
 
     def lookup(self, source: ThreadSource, place: str, message_id: str) -> ReplyIndexEntry | None:
@@ -145,7 +165,10 @@ class MemoryReplyIndex:
             and entry.root_id == conversation.id
             for entry in self.entries
         )
-        if not sent_by_pan and not known:
+        if conversation.telegram_topic_id() is not None:
+            if not sent_by_pan:
+                self.open_topics.add(conversation.key)
+        elif not sent_by_pan and not known:
             self.latest[(conversation.source, place)] = conversation.id
         self.entries.append(
             ReplyIndexEntry(
@@ -161,8 +184,18 @@ class MemoryReplyIndex:
     def latest_root(self, source: ThreadSource, place: str) -> str | None:
         return self.latest.get((source, place))
 
+    def topic_request_open(self, conversation: Conversation) -> bool:
+        return conversation.key in self.open_topics
+
+    def record_topic_name(self, conversation: Conversation, name: str) -> None:
+        self.topic_names[conversation.key] = name
+
+    def topic_name(self, conversation: Conversation) -> str | None:
+        return self.topic_names.get(conversation.key)
+
     def forget_latest(self, conversation: Conversation) -> None:
         self.forgotten.append(conversation)
+        self.open_topics.discard(conversation.key)
         key = (conversation.source, conversation.place or "")
         if self.latest.get(key) == conversation.id:
             del self.latest[key]

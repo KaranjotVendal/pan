@@ -32,13 +32,16 @@ class ThreadSource(StrEnum):
 # A Telegram conversation's place is `tg:<chat_id>`, so a place alone says its source. A Slack
 # channel id (C..., G..., D...: uppercase letters and digits) never holds a colon.
 TELEGRAM_PLACE_PREFIX = "tg:"
+# A Telegram request that is a thread of the chat (the bot's Threaded Mode) has the id
+# `topic-<message_thread_id>`; a request rooted at a message has that message's numeric id.
+TELEGRAM_TOPIC_PREFIX = "topic-"
 
 
 class Conversation(BaseModel, frozen=True):
     # Where a message was said and where pan answers, on any source: a Slack thread (`id` its
     # thread ts, `place` its channel), a Telegram request (`id` the root message id: the
-    # person's first message of the request, `place` `tg:<chat_id>`) or an X post (`id` the
-    # post id, no place). Lookups match on `key`, the source and id, so a Slack thread and an X
+    # person's first message of the request, or `topic-<thread id>` for a request that is a
+    # thread of the chat; `place` `tg:<chat_id>`) or an X post (`id` the post id, no place). Lookups match on `key`, the source and id, so a Slack thread and an X
     # post with the same id never collide; `place` only says where to reply. Telegram message
     # ids are unique only per chat, which is safe while pan allows one Telegram user (one DM).
     source: ThreadSource
@@ -56,6 +59,10 @@ class Conversation(BaseModel, frozen=True):
             id=root_message_id,
             place=f"{TELEGRAM_PLACE_PREFIX}{chat_id}",
         )
+
+    @classmethod
+    def telegram_topic(cls, thread_id: int, chat_id: int) -> Conversation:
+        return cls.telegram(f"{TELEGRAM_TOPIC_PREFIX}{thread_id}", chat_id)
 
     @classmethod
     def for_place(cls, conversation_id: str, place: str) -> Conversation:
@@ -85,6 +92,16 @@ class Conversation(BaseModel, frozen=True):
         if self.source is not ThreadSource.TELEGRAM or chat_id == place or not is_number:
             raise TelegramPostError(f"conversation {self.key} has no Telegram chat to post in")
         return int(chat_id)
+
+    def telegram_topic_id(self) -> int | None:
+        # The thread a Telegram topic request lives in, from a `topic-<thread id>` id; None for
+        # any other conversation.
+        if self.source is not ThreadSource.TELEGRAM:
+            return None
+        thread_id = self.id.removeprefix(TELEGRAM_TOPIC_PREFIX)
+        if thread_id == self.id or not thread_id.isdigit():
+            return None
+        return int(thread_id)
 
 
 class RequestOrigin(BaseModel, frozen=True):

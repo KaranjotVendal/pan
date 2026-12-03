@@ -8,14 +8,21 @@ from pan.core.events import (
     Event,
     PrivateDetails,
     ScreenCaptured,
+    SessionClosed,
+    SessionNotice,
+    SessionNoticeReason,
     SessionsListed,
     StatusChanged,
+    ThreadNotice,
+    ThreadNoticeReason,
 )
 from pan.core.models import Conversation, TelegramKeyboard
 from pan.core.seams import Clock, ReplyIndex, TelegramAdapter
 from pan.frontend.slack_format import redact_paths
 from pan.frontend.slack_render import LineEvent
 from pan.frontend.telegram.render import (
+    DONE_TOPIC_FALLBACK_NAME,
+    DONE_TOPIC_PREFIX,
     keyboard_for,
     line_message_text,
     message_parts,
@@ -24,9 +31,29 @@ from pan.frontend.telegram.render import (
     sessions_message_text,
     status_message_text,
 )
+from pan.utils.config import TELEGRAM_TOPIC_NAME_MAX_LENGTH
 from pan.utils.logging import initialise_logger
 
 logger = initialise_logger(__name__)
+
+
+def _closes_the_request(event: Event) -> bool:
+    # The events `pan done` reports once it has ended the request (done_thread): the session
+    # closed, the thread had no session, or a desk session was untied. WorkKept and the other
+    # refusals leave the request open.
+    if isinstance(event, SessionClosed):
+        return True
+    if isinstance(event, ThreadNotice):
+        return event.reason is ThreadNoticeReason.NO_SESSION
+    if isinstance(event, SessionNotice):
+        return event.reason is SessionNoticeReason.DESK_SESSION_UNTIED
+    return False
+
+
+def done_topic_name(recorded_name: str | None) -> str:
+    # "Done: <its name>", cut to Telegram's limit for a thread's name.
+    name = f"{DONE_TOPIC_PREFIX}{recorded_name or DONE_TOPIC_FALLBACK_NAME}"
+    return name[:TELEGRAM_TOPIC_NAME_MAX_LENGTH]
 
 
 def _message_id(text: str, conversation: Conversation) -> int:
@@ -47,6 +74,9 @@ class TelegramReporter:
     # finds its request. Local paths are cut from everything but the private details and the
     # sessions list, which go only to the requester (the chat is a private one with them). A
     # failed send raises TelegramPostError, as does a conversation with no Telegram chat.
+    # A topic request (a thread of the chat, Conversation.telegram_topic) gets everything sent
+    # into its thread instead of as replies, and `done` renames the thread "Done: <its name>"
+    # (a failed rename is logged only).
     def __init__(self, adapter: TelegramAdapter, reply_index: ReplyIndex, clock: Clock) -> None:
         self._adapter = adapter
         self._reply_index = reply_index
@@ -71,7 +101,21 @@ class TelegramReporter:
             self._send(conversation, sessions_message_text(event))
         else:
             assert_never(event)
+        if _closes_the_request(event):
+            self._rename_done_topic(conversation)
         return None
+
+    def _rename_done_topic(self, conversation: Conversation) -> None:
+        thread_id = conversation.telegram_topic_id()
+        if thread_id is None:
+            return
+        name = done_topic_name(self._reply_index.topic_name(conversation))
+        try:
+            self._adapter.rename_topic(conversation.telegram_chat_id(), thread_id, name)
+        except TelegramPostError as e:
+            logger.warning(f"thread not renamed conversation={conversation.key}: {e}")
+            return
+        logger.info(f"thread renamed done conversation={conversation.key}")
 
     def _report_status(self, conversation: Conversation, status: StatusChanged) -> str | None:
         # Edited in place when the event names a sent message; when it names none, or the edit
@@ -110,10 +154,16 @@ class TelegramReporter:
         self, conversation: Conversation, text: str, *, keyboard: TelegramKeyboard | None = None
     ) -> int:
         chat_id = conversation.telegram_chat_id()
-        root_message_id = _message_id(conversation.id, conversation)
-        message_id = self._adapter.send_message(
-            chat_id, text, reply_to=root_message_id, keyboard=keyboard
-        )
+        thread_id = conversation.telegram_topic_id()
+        if thread_id is not None:
+            message_id = self._adapter.send_message(
+                chat_id, text, thread_id=thread_id, keyboard=keyboard
+            )
+        else:
+            root_message_id = _message_id(conversation.id, conversation)
+            message_id = self._adapter.send_message(
+                chat_id, text, reply_to=root_message_id, keyboard=keyboard
+            )
         try:
             self._reply_index.record(
                 conversation, str(message_id), sent_by_pan=True, now=self._clock.now()
