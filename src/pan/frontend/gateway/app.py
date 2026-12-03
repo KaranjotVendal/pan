@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from http.client import HTTPException
 from typing import Any
 
 from pydantic import ValidationError
 from slack_sdk import WebClient
-from slack_sdk.errors import SlackApiError, SlackClientError
+from slack_sdk.errors import SlackApiError
 
 from pan.core.errors import SlackPostError, UnauthorizedSenderError
 from pan.core.models import Conversation, InboxItem, PanConfig, SlackCredentials
@@ -79,18 +78,6 @@ class BoltSlackAdapter:
             )
         except SlackApiError as error:
             raise SlackPostError(f"failed to post message to thread {thread_ts}") from error
-
-    def post_new_thread(self, channel: str, text: str) -> str:
-        # Transport failures (a timeout, a dropped connection) are SlackPostError too, so
-        # `pan share` refuses with an exit code rather than a traceback.
-        try:
-            response = self._client.chat_postMessage(channel=channel, text=redact_paths(text))
-        except (SlackClientError, OSError, HTTPException) as error:
-            raise SlackPostError(f"failed to post a new message in channel {channel}") from error
-        message_ts = response.get("ts")
-        if not isinstance(message_ts, str) or not message_ts:
-            raise SlackPostError(f"Slack returned no message ts in channel {channel}")
-        return message_ts
 
     def post_blocks(
         self, channel: str, thread_ts: str, blocks: list[dict[str, Any]], text: str

@@ -388,6 +388,14 @@ as it works.
 
 ### Removed
 
+- `pan share` and the iPhone "Send to pan" shortcut (Run Script Over SSH with a forced command), in
+  favour of sharing links from the iPhone share sheet straight to pan's Telegram bot. Gone with
+  it: `frontend/share.py`, `ShareConfig` and `PanConfig.share`, `InvalidShareError`,
+  `ShareNotConfiguredError` and `ShareNotQueuedError`, the `SHARE_*` limits, and what only it
+  used: `SlackAdapter.post_new_thread` and `slack_post_new_thread`. Exit codes 41, 42 and 43 are
+  no longer used; no other code is renumbered. A config that still has a `share` section loads,
+  with the removed-keys warning naming it. The orchestrating skill's note on `share-` items is
+  now a source-agnostic note on a shared link.
 - pan's built-in project map: `backend/project_map.py` (`BuiltinProjectMapSource`,
   `map_projects`, `ProjectPlace`), the `backend/project_map_sources.py` registry
   (`PROJECT_MAP_SOURCES`), `ProjectMapKind` and `PanConfig.project_map`, and the helpers only it

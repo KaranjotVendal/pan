@@ -175,6 +175,10 @@ def _set_removed_project_map(data: dict) -> None:
     data["project_map"] = "secret-project-map"
 
 
+def _set_removed_share(data: dict) -> None:
+    data["share"] = {"channel": "secret-channel", "author": "secret-author"}
+
+
 def _no_removed_keys(data: dict) -> None:
     data["users"] = {"U1": {"channels": ["C1"]}}
 
@@ -188,6 +192,7 @@ def _no_removed_keys(data: dict) -> None:
         (_set_removed_user_autonomy, "users.*.autonomy"),
         (_set_removed_user_repos, "users.*.repos"),
         (_set_removed_project_map, "project_map"),
+        (_set_removed_share, "share"),
         (_no_removed_keys, None),
     ],
     ids=[
@@ -197,6 +202,7 @@ def _no_removed_keys(data: dict) -> None:
         "user-autonomy",
         "user-repos",
         "project-map",
+        "share",
         "none",
     ],
 )
@@ -229,3 +235,12 @@ def test_removed_config_keys_are_named_in_one_warning(
     assert expected_key_name in warnings[0]
     assert "ignored" in warnings[0]
     assert "secret" not in warnings[0]
+
+
+def test_a_config_that_still_has_a_share_section_loads_without_it(tmp_path: Path) -> None:
+    data = _minimal_config()
+    data["share"] = {"channel": "C0123ABCD", "author": "U0123ABCD"}
+
+    config = load_config(_write_config(tmp_path, data))
+
+    assert "share" not in config.model_dump()

@@ -49,13 +49,11 @@ class FakeWebClient:
         self._timeline.append(("reaction", (channel, timestamp, name)))
 
     def chat_postMessage(
-        self, *, channel: str, text: str, thread_ts: str | None = None, blocks: Any = None
+        self, *, channel: str, thread_ts: str, text: str, blocks: Any = None
     ) -> dict[str, Any]:
         if self.post_error is not None:
             raise self.post_error
-        if thread_ts is None:
-            self._timeline.append(("new_thread", (channel, text)))
-        elif blocks is None:
+        if blocks is None:
             self._timeline.append(("post", (channel, thread_ts, text)))
         else:
             self._timeline.append(("post_blocks", (channel, thread_ts, blocks, text)))
@@ -544,16 +542,8 @@ _BLOCKS = [{"type": "section", "text": {"type": "mrkdwn", "text": "*Working*"}}]
         lambda adapter: adapter.post_blocks("C1", "1718000000.000200", _BLOCKS, "Working"),
         lambda adapter: adapter.update_message("C1", "1718000000.000900", _BLOCKS, "Working"),
         lambda adapter: adapter.post_ephemeral("C1", "1718000000.000200", "U1", "details"),
-        lambda adapter: adapter.post_new_thread("C1", "shared"),
     ],
-    ids=[
-        "add_reaction",
-        "post_message",
-        "post_blocks",
-        "update_message",
-        "post_ephemeral",
-        "post_new_thread",
-    ],
+    ids=["add_reaction", "post_message", "post_blocks", "update_message", "post_ephemeral"],
 )
 def test_client_failure_becomes_slack_post_error(call: Any) -> None:
     adapter, client, _inbox, _timeline = _make_adapter({"U1": {"channels": ["*"]}})
@@ -580,38 +570,6 @@ def test_post_blocks_without_a_ts_in_the_response_is_an_error() -> None:
 
     with pytest.raises(SlackPostError):
         adapter.post_blocks("C1", "1718000000.000200", _BLOCKS, "Working")
-
-
-def test_post_new_thread_posts_a_top_level_message_and_returns_its_ts() -> None:
-    adapter, _client, _inbox, timeline = _make_adapter({"U1": {"channels": ["*"]}})
-
-    message_ts = adapter.post_new_thread("C1", "Shared from phone: <https://example.com/a>")
-
-    assert message_ts == "1718000000.000900"
-    assert timeline == [("new_thread", ("C1", "Shared from phone: <https://example.com/a>"))]
-
-
-@pytest.mark.parametrize(
-    "transport_error",
-    [TimeoutError("timed out"), URLError("unreachable"), ConnectionResetError("reset")],
-    ids=["timeout", "url-error", "connection-reset"],
-)
-def test_post_new_thread_transport_failure_becomes_slack_post_error(
-    transport_error: Exception,
-) -> None:
-    adapter, client, _inbox, _timeline = _make_adapter({"U1": {"channels": ["*"]}})
-    client.post_error = transport_error
-
-    with pytest.raises(SlackPostError):
-        adapter.post_new_thread("C1", "shared")
-
-
-def test_post_new_thread_without_a_ts_in_the_response_is_an_error() -> None:
-    adapter, client, _inbox, _timeline = _make_adapter({"U1": {"channels": ["*"]}})
-    client.post_response = {"ok": True}
-
-    with pytest.raises(SlackPostError):
-        adapter.post_new_thread("C1", "shared")
 
 
 def test_update_message_and_post_ephemeral_delegate_to_the_client() -> None:
@@ -695,10 +653,6 @@ _REDACTED_BLOCKS: list[dict[str, Any]] = [
             ("post", ("C000TEST", "1700000000.000100", _REDACTED_TEXT)),
         ),
         (
-            lambda adapter: adapter.post_new_thread("C000TEST", _PATH_TEXT),
-            ("new_thread", ("C000TEST", _REDACTED_TEXT)),
-        ),
-        (
             lambda adapter: adapter.post_blocks(
                 "C000TEST", "1700000000.000100", _PATH_BLOCKS, _PATH_TEXT
             ),
@@ -717,7 +671,7 @@ _REDACTED_BLOCKS: list[dict[str, Any]] = [
             ("ephemeral", ("C000TEST", "1700000000.000100", "U000TEST", _PATH_TEXT)),
         ),
     ],
-    ids=["message", "new-thread", "blocks", "status-edit", "ephemeral-untouched"],
+    ids=["message", "blocks", "status-edit", "ephemeral-untouched"],
 )
 def test_public_posts_cut_local_paths_and_ephemerals_keep_them(
     send: Any, expected_entry: tuple[str, Any]

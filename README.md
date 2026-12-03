@@ -107,10 +107,8 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
   still has it loads, with a warning naming the key; delete it.
 - `users` is your sender allowlist keyed by Slack user id; a mention from anyone not listed is
   dropped before it reaches the inbox. `channels: ["*"]` allows all channels.
-- `share` (optional) is where `pan share` posts links shared from your phone: `channel` is a
-  Slack channel id and `author` your Slack user id, which `users` must allow in that channel, for
-  example `"share": { "channel": "C0123ABCD", "author": "U0123ABCD" }`. See [Sharing from an
-  iPhone](#sharing-from-an-iphone).
+- `share` is no longer read: `pan share` is removed (share links to the Telegram bot instead). A
+  config that still has it loads, with a warning naming the key; delete it.
 - Run `pan config show` to print the resolved config with the credentials masked.
 
 ### Project map (herdrmap)
@@ -340,7 +338,6 @@ lid open, or expect the machine to sleep.
 | `pan threads get --thread …` | Print a thread's `ThreadRecord` as JSON. |
 | `pan threads set --thread … --status …` | Set a thread's `ThreadRecord` status. |
 | `pan post --thread … --channel … --text …` | Post in the thread (Slack) or chat (`--channel tg:<chat id>`, Telegram), in parts when long, through that source's single egress. `pan slack-post` is kept as a hidden alias. |
-| `pan share <url> [--note <text>]` / `pan share --stdin` | Post "Shared from phone: <url>" (with the note quoted under it) as a new message in the `share` channel, queue it as the `share` author's `@pan` request in that message's thread (the same inbox item the gateway writes for a mention; replies there need `@pan` until pan ties the thread to a session), and print the thread's link (its channel and ts when Slack gives no link). With `--stdin` the first non-blank line is the URL and the rest the note (at most 8 KiB in all). The URL must be one `https://` link with a host, at most 2000 characters, with no spaces and none of `<`, `>`, `|`, `` ` ``, `[` or `]`; the note at most 2000. Exit 41: no usable link; 42: no `share` section in the config; 10: the author is not allowed in that channel. Nothing is posted or queued on any of them. Exit 43: the message was posted but the request could not be queued; pan says in the thread "I couldn't queue this request. Mention @pan in this thread to try again." and still prints the thread's link. See [Sharing from an iPhone](#sharing-from-an-iphone). |
 | `pan status --thread …` | Report a worker's live status (from its hc terminal). |
 | `pan sessions [--json] [--show <address,…> --thread … --channel … --requester …]` | List every live hc terminal with the last thing each was asked, marking pan-owned ones and status drift. With `--show` and the three thread options, send the requester alone the sessions at those addresses (the orchestrator's pick, in its order, at most 5), each with its state and a link to its thread. Each session's project, role, branch and goal come from herdrmap; when it is unavailable every session is listed as standalone, after one warning line. Exit 32: the private message failed, and nothing was posted. |
 | `pan check --thread … --channel …` | Bring the thread's status message up to date, post the tied session's latest answer as its own message (its transcript's last answer, or its screen lines; nothing when there is neither), and send its Inbox thread and terminal to the requester only. |
@@ -400,10 +397,8 @@ by the person, 34 open question not answered by the requester, 35 a thread from 
 sessions, 36 pan has no brief for the request's source yet (nothing was started), 37 the thread is
 not waiting for a project's orchestrator to pick a stream, 38 no live agent session has the name
 given to `pan handoff`, 39 that session is not in the thread's project, 40 pan cannot read the
-project map (herdrmap is unavailable; see [Project map](#project-map-herdrmap)), 41 `pan share` got
-no usable https link (or a note too long), 42 the config has no `share` section, 43 `pan share`
-posted the link but could not queue the request (the thread's link is still printed), 44 Telegram
-send, edit or read failed.
+project map (herdrmap is unavailable; see [Project map](#project-map-herdrmap)), 44 Telegram send,
+edit or read failed. Codes 41 to 43 are no longer used (they were `pan share`'s).
 
 ## What to say in Slack
 
@@ -479,46 +474,6 @@ Follow-ups in the thread go to the same session with the same checks. pan never 
 only unties it, and when it has ended pan says so and suggests starting new work or naming another session. Desk sessions
 have no pan hooks, so `check` looks their Inbox thread up by name (`plannotator inbox call
 read_thread`, read only); when it is not found, only the name is shown.
-
-## Sharing from an iPhone
-
-Share a post on X (or any link) from your iPhone's share sheet with one tap, and pan handles it
-like an `@pan` message from you in Slack: `pan share` posts "Shared from phone: <link>",
-with your note quoted under it, as a new message in the channel you configure, and queues your
-request in that message's thread. The orchestrator then reads it like any other: with a note it
-does what the note says; with only the link it reads the link, posts a short summary in the thread
-and asks what you want done. Replies, the status message and `@pan` commands all work in that
-thread. Until the orchestrator has started a session there, mention `@pan` in your replies.
-
-The phone runs `pan share` on your Mac over SSH, through the Shortcuts action "Run Script Over
-SSH", across Tailscale. One-time setup:
-
-1. Add the `share` section to the config (see [Write the config](#3-write-the-config)): the
-   channel's id and your Slack user id. The pan app must be in that channel.
-2. On the Mac, turn on Remote Login (System Settings, General, Sharing) and find pan's full path
-   with `command -v pan`. Your phone and Mac must both be on your tailnet.
-3. In the Shortcuts app on the iPhone, create a shortcut:
-   - In its details, turn on **Show in Share Sheet** and set it to receive **URLs**.
-   - **Ask for Input** (Text), prompt "Note", optional: leave it empty to share only the link.
-   - **Text**: the **Shortcut Input**, a new line, then the **Provided Input** (the note).
-   - **Run Script Over SSH**: host is your Mac's Tailscale name, user your Mac user name,
-     authentication **SSH Key**, and **Input** the Text above. The script can be anything (for
-     example `pan share --stdin`): the Mac ignores it and runs only the forced command below.
-   - **Open URLs** with the **Shell Script Result** (or **Show Result**): the thread's link.
-4. In the Run Script Over SSH action, choose SSH Key, which makes a new ed25519 key on the phone.
-   The private key never leaves the phone; copy only the public key (Share Public Key).
-5. On the Mac, add it to `~/.ssh/authorized_keys` as one line, with a forced command in front:
-
-   ```
-   command="/full/path/to/pan share --stdin",restrict ssh-ed25519 AAAA... iphone-share
-   ```
-
-What that key can do: only run `pan share --stdin`. `restrict` turns off port forwarding, agent
-forwarding and a terminal, and the forced command replaces whatever the shortcut sends as its
-script. `pan share` reads at most 8 KiB, posts one message in the configured channel and queues one
-request for the orchestrator, attributed to you; it refuses anything that is not an https link. So
-anyone holding your unlocked phone can ask pan for work, as they could from your Slack app. To
-revoke it, delete that line from `authorized_keys`.
 
 ## First task
 
