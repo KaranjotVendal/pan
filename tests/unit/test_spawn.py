@@ -47,6 +47,7 @@ from pan.core.models import (
     WorkerStatus,
 )
 from pan.data.adapters.hc import HcError
+from pan.utils.config import WORKER_BRIEF_TASK_MARKER
 
 _FIXED_NOW = datetime(2026, 7, 16, 10, 0, 0, tzinfo=UTC)
 _THREAD = "1718000000.000200"
@@ -786,8 +787,48 @@ def test_worker_brief_refuses_a_source_without_a_brief(
         from_thread_reply=from_thread_reply,
     )
 
-    with pytest.raises(BriefUnavailableError, match="MOB-87"):
+    with pytest.raises(BriefUnavailableError, match="pan has no X ingress"):
         worker_brief(origin, "pan-a: do the thing", "do the thing", ReplyMode.ON_DEMAND)
+
+
+_X_LINK_PARAGRAPH_START = "x.com and twitter.com links need a login"
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "summarise https://x.com/someone/status/1800000000000000001",
+        "read http://twitter.com/someone/status/1800000000000000001 please",
+        "what does https://mobile.twitter.com/some_one/status/1800000000000000001?s=20 say",
+        "look at https://www.x.com/someone/status/1800000000000000001/photo/1",
+        "look at https://www.twitter.com/someone/status/1800000000000000001",
+    ],
+    ids=["x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"],
+)
+def test_worker_brief_explains_how_to_read_an_x_post(task: str) -> None:
+    brief = worker_brief(_SLACK_ORIGIN, "pan-a: read it", task, ReplyMode.ON_DEMAND)
+
+    preamble, task_text = brief.split(WORKER_BRIEF_TASK_MARKER)
+    assert _X_LINK_PARAGRAPH_START in preamble
+    assert "https://cdn.syndication.twimg.com/tweet-result?id=<id>&token=a" in preamble
+    assert "https://api.fxtwitter.com/<user>/status/<id>" in preamble
+    assert task_text == task
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "do the thing",
+        "read https://example.com/someone/status/1800000000000000001",
+        "who is https://x.com/someone",
+        "check https://notx.com/someone/status/1800000000000000001",
+    ],
+    ids=["no-link", "non-x-link", "x-profile-link", "lookalike-host"],
+)
+def test_worker_brief_has_no_x_paragraph_without_an_x_post_link(task: str) -> None:
+    brief = worker_brief(_SLACK_ORIGIN, "pan-a: do it", task, ReplyMode.ON_DEMAND)
+
+    assert _X_LINK_PARAGRAPH_START not in brief
 
 
 def test_spawn_for_a_source_without_a_brief_refuses_before_creating_anything(
@@ -798,7 +839,7 @@ def test_spawn_for_a_source_without_a_brief_refuses_before_creating_anything(
     thread_map, reporter = FakeThreadMap(), RecordingReporter()
     x_origin = RequestOrigin(conversation=Conversation(source=ThreadSource.X, id="1800000000"))
 
-    with pytest.raises(BriefUnavailableError, match="MOB-87"):
+    with pytest.raises(BriefUnavailableError, match="pan has no X ingress"):
         spawn_worker(
             origin=x_origin,
             task="do the thing",
