@@ -47,8 +47,9 @@ LAUNCHD_TEMPLATE_SUFFIX = ".plist.template"
 LAUNCHD_HOME_PLACEHOLDER = "<PAN_HOME>"
 LAUNCHD_BINARY_PLACEHOLDER = "<PAN_BIN>"
 # A bootstrap right after a bootout can fail while launchd still tears the old job down, so
-# the launchd adapter retries it this many times, this far apart.
-LAUNCHD_BOOTSTRAP_ATTEMPTS = 3
+# the launchd adapter retries it this many times, this far apart. The Telegram gateway can take
+# over 10 seconds to stop (it finishes its open long poll first), so the window is 15 seconds.
+LAUNCHD_BOOTSTRAP_ATTEMPTS = 15
 LAUNCHD_BOOTSTRAP_RETRY_SECONDS = 1.0
 
 # Labels pan puts on the terminals it starts, for a host that supports them (hc does).
