@@ -191,6 +191,12 @@ owner, in their private chat with pan's bot.
   command is kept as typed (`/done --discard` is `done --discard`), and a photo's or file's
   caption is read the same way. `/new` with nothing after it gets "Write the request after
   /new." and reaches nothing. Other `/` commands go to pan as typed.
+- pan's question ("Send this to ...?" or "Which session?") comes with buttons: `Yes` and `No` for
+  one session, `1`, `2`, ... and `None` for several (also when pan asks again). A tap counts
+  exactly as typing `yes`, `no`, `none` or the number in that request: the buttons go away and the
+  question gains a "You picked: ..." line. A tap on a question pan no longer asks (already
+  answered, expired, or older than the reply index's 30 days), or a second tap on one, only shows
+  "This question has closed." Typing the answer still works as before.
 - Type commands without `@pan` (every message in the chat is to pan): `done --discard`, `check`.
   A leading `@pan` or `@<bot username>` is ignored, so `@pan done --discard` works too, and pan's
   own replies write commands the way you type them here, for example `send "done --discard"`.

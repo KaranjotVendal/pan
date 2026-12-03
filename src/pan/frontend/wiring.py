@@ -172,6 +172,7 @@ class Wiring:
             self.reply_index,
             self.clock,
             attachments=self.attachments,
+            confirmations=self.confirmations,
             live_conversations=lambda: live_tied_conversations(self.thread_map),
             owner_user_id=owner.owner_user_id,
         )
@@ -182,7 +183,7 @@ class Wiring:
         pruning = PeriodicSweep(gateway.prune_attachments, ATTACHMENT_PRUNE_INTERVAL_SECONDS)
         pruning.start()
         try:
-            adapter.run_polling(gateway.handle_message)
+            adapter.run_polling(gateway.handle_message, gateway.handle_callback)
         finally:
             pruning.cancel()
 

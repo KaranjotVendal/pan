@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,18 +13,28 @@ from telegram_fakes import (
     FakeTelegramAdapter,
     FixedClock,
     MemoryAttachmentStore,
+    MemoryPendingConfirmations,
     MemoryReplyIndex,
 )
 
 from pan.core.errors import TelegramFileTooBigError, TelegramPostError
-from pan.core.models import Conversation, InboxItem, ThreadRecord, WorkerStatus
+from pan.core.models import (
+    ConfirmationCandidate,
+    Conversation,
+    InboxItem,
+    PendingConfirmation,
+    ThreadRecord,
+    WorkerStatus,
+)
 from pan.frontend.telegram.adapter import (
     IncomingAttachment,
+    IncomingTelegramCallback,
     IncomingTelegramMessage,
     TelegramMessageKind,
 )
 from pan.frontend.telegram.gateway import TelegramGateway, live_tied_conversations
 from pan.frontend.telegram.render import (
+    CLOSED_QUESTION_TOAST,
     DOWNLOAD_FAILED_REPLY,
     NEW_COMMAND_WITHOUT_REQUEST_REPLY,
     OVERSIZE_REPLY,
@@ -64,6 +75,7 @@ def _gateway(
     reply_index: MemoryReplyIndex | None = None,
     adapter: FakeTelegramAdapter | None = None,
     attachments: MemoryAttachmentStore | None = None,
+    confirmations: MemoryPendingConfirmations | None = None,
 ) -> tuple[TelegramGateway, FakeTelegramAdapter, _RecordingInbox, MemoryReplyIndex]:
     adapter = adapter if adapter is not None else FakeTelegramAdapter()
     inbox = _RecordingInbox()
@@ -74,6 +86,7 @@ def _gateway(
         reply_index,
         FixedClock(),
         attachments=attachments if attachments is not None else MemoryAttachmentStore(),
+        confirmations=confirmations if confirmations is not None else MemoryPendingConfirmations(),
         live_conversations=lambda: [_LIVE_REQUEST],
         owner_user_id=OWNER_USER_ID,
     )
@@ -655,3 +668,228 @@ def test_a_caption_command_is_rewritten_like_text(
     (item,) = inbox.items
     assert item.raw_text == expected_text.format(path=path)
     assert item.conversation == Conversation.telegram(expected_root, OWNER_CHAT_ID)
+
+
+# Tap-to-answer: pan's question 501 in request 100, with its buttons, and the open question.
+_QUESTION_MESSAGE = 501
+_QUESTION_TEXT = "Which session? Reply 1 or 2:\n1. pan-a\n2. pan-b"
+_REQUEST = Conversation.telegram("100", OWNER_CHAT_ID)
+
+
+def _index_with_a_question() -> MemoryReplyIndex:
+    reply_index = _index_with_a_request()
+    reply_index.record(_REQUEST, str(_QUESTION_MESSAGE), sent_by_pan=True, now=FIXED_NOW)
+    return reply_index
+
+
+def _open_question(asked_at: datetime = FIXED_NOW - timedelta(minutes=1)) -> PendingConfirmation:
+    return PendingConfirmation(
+        conversation=_REQUEST,
+        selector="backend",
+        task="add the tests",
+        requester=str(OWNER_USER_ID),
+        candidates=[
+            ConfirmationCandidate(address="t3", cwd=Path("/tmp/a"), label="pan-a"),
+            ConfirmationCandidate(address="t4", cwd=Path("/tmp/b"), label="pan-b"),
+        ],
+        created_at=asked_at,
+    )
+
+
+def _tap(**changes: object) -> IncomingTelegramCallback:
+    callback = IncomingTelegramCallback(
+        update_id=9100,
+        callback_id="cb-1",
+        sender_id=OWNER_USER_ID,
+        chat_id=OWNER_CHAT_ID,
+        chat_type="private",
+        message_id=_QUESTION_MESSAGE,
+        message_text=_QUESTION_TEXT,
+        data="pan:2",
+    )
+    return callback.model_copy(update=changes)
+
+
+def _question_gateway(
+    adapter: FakeTelegramAdapter | None = None,
+    confirmations: MemoryPendingConfirmations | None = None,
+) -> tuple[TelegramGateway, FakeTelegramAdapter, _RecordingInbox, MemoryReplyIndex]:
+    return _gateway(
+        _index_with_a_question(),
+        adapter=adapter,
+        confirmations=confirmations
+        if confirmations is not None
+        else MemoryPendingConfirmations(_open_question()),
+    )
+
+
+@pytest.mark.parametrize(
+    "data, expected_text, expected_label",
+    [
+        ("pan:yes", "yes", "Yes"),
+        ("pan:no", "no", "No"),
+        ("pan:none", "none", "None"),
+        ("pan:2", "2", "2"),
+    ],
+    ids=["yes", "no", "none", "number"],
+)
+def test_a_tap_on_pans_question_reaches_the_inbox_as_the_typed_reply(
+    data: str, expected_text: str, expected_label: str
+) -> None:
+    gateway, adapter, inbox, reply_index = _question_gateway()
+    entries_before = list(reply_index.entries)
+    latest_before = dict(reply_index.latest)
+
+    gateway.handle_callback(_tap(data=data))
+
+    assert inbox.items == [
+        InboxItem(
+            id="telegram-cb-9100",
+            author=str(OWNER_USER_ID),
+            conversation=_REQUEST,
+            is_thread_reply=True,
+            raw_text=expected_text,
+            received_at=FIXED_NOW,
+            mentioned=True,
+        )
+    ]
+    assert adapter.answers == [("cb-1", None)]
+    assert adapter.removed_keyboards == [(OWNER_CHAT_ID, _QUESTION_MESSAGE)]
+    assert adapter.edits == [
+        (OWNER_CHAT_ID, _QUESTION_MESSAGE, f"{_QUESTION_TEXT}\n\nYou picked: {expected_label}")
+    ]
+    # A tap is no message: nothing new in the reply index, and the latest request stays put,
+    # as for a typed reply in a request that already exists.
+    assert reply_index.entries == entries_before
+    assert reply_index.latest == latest_before
+    assert adapter.reactions == []
+    assert adapter.sent == []
+
+
+def test_a_tap_on_a_question_whose_text_telegram_no_longer_gives_only_loses_its_buttons() -> None:
+    gateway, adapter, inbox, _reply_index = _question_gateway()
+
+    gateway.handle_callback(_tap(message_text=None))
+
+    assert [item.raw_text for item in inbox.items] == ["2"]
+    assert adapter.removed_keyboards == [(OWNER_CHAT_ID, _QUESTION_MESSAGE)]
+    assert adapter.edits == []
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        _tap(sender_id=5678),
+        _tap(chat_id=-100200, chat_type="group"),
+        _tap(chat_id=None, chat_type=None, message_id=None, message_text=None),
+        _tap(data=None),
+        _tap(data="pan:0"),
+        _tap(data="pan:10"),
+        _tap(data="pan:maybe"),
+        _tap(data="other:1"),
+        _tap(data="pan:2 "),
+    ],
+    ids=[
+        "stranger",
+        "group",
+        "no-message",
+        "no-data",
+        "zero",
+        "two-digits",
+        "unknown-word",
+        "other-prefix",
+        "trailing-space",
+    ],
+)
+def test_a_tap_from_anyone_else_or_with_unknown_data_is_dropped(
+    callback: IncomingTelegramCallback,
+) -> None:
+    gateway, adapter, inbox, _reply_index = _question_gateway()
+
+    gateway.handle_callback(callback)
+
+    assert inbox.items == []
+    assert adapter.answers == [("cb-1", None)]
+    assert adapter.edits == []
+    assert adapter.removed_keyboards == []
+
+
+@pytest.mark.parametrize(
+    "callback, confirmations",
+    [
+        (_tap(message_id=777), None),
+        (_tap(message_id=120), None),
+        (_tap(), MemoryPendingConfirmations()),
+        (_tap(), MemoryPendingConfirmations(_open_question(FIXED_NOW - timedelta(days=2)))),
+    ],
+    ids=["unknown-message", "the-persons-own-message", "no-open-question", "expired-question"],
+)
+def test_a_tap_on_a_closed_question_gets_a_toast_and_no_item(
+    callback: IncomingTelegramCallback, confirmations: MemoryPendingConfirmations | None
+) -> None:
+    gateway, adapter, inbox, _reply_index = _question_gateway(confirmations=confirmations)
+
+    gateway.handle_callback(callback)
+
+    assert inbox.items == []
+    assert adapter.answers == [("cb-1", CLOSED_QUESTION_TOAST)]
+    assert adapter.edits == []
+    assert adapter.removed_keyboards == []
+
+
+def test_a_second_tap_on_the_same_question_is_closed() -> None:
+    gateway, adapter, inbox, _reply_index = _question_gateway()
+
+    gateway.handle_callback(_tap())
+    gateway.handle_callback(_tap(update_id=9101, callback_id="cb-2", data="pan:1"))
+
+    assert [item.raw_text for item in inbox.items] == ["2"]
+    assert adapter.answers == [("cb-1", None), ("cb-2", CLOSED_QUESTION_TOAST)]
+    assert len(adapter.edits) == 1
+
+
+def test_a_tap_whose_answer_and_edits_fail_still_reaches_the_inbox() -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.answer_error = TelegramPostError("answer failed: BadRequest")
+    adapter.remove_keyboard_error = TelegramPostError("edit failed: BadRequest")
+    adapter.edit_error = TelegramPostError("edit failed: BadRequest")
+    gateway, _adapter, inbox, _reply_index = _question_gateway(adapter=adapter)
+
+    gateway.handle_callback(_tap())
+
+    assert [item.id for item in inbox.items] == ["telegram-cb-9100"]
+
+
+def test_a_tap_whose_item_cannot_be_written_can_be_tapped_again() -> None:
+    class _FailingOnceInbox(_RecordingInbox):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failures = 1
+
+        def append(self, item: InboxItem) -> None:
+            if self.failures:
+                self.failures -= 1
+                raise OSError("disk full")
+            super().append(item)
+
+    adapter = FakeTelegramAdapter()
+    inbox = _FailingOnceInbox()
+    gateway = TelegramGateway(
+        adapter,
+        inbox,
+        _index_with_a_question(),
+        FixedClock(),
+        attachments=MemoryAttachmentStore(),
+        confirmations=MemoryPendingConfirmations(_open_question()),
+        live_conversations=list,
+        owner_user_id=OWNER_USER_ID,
+    )
+
+    with pytest.raises(OSError, match="disk full"):
+        gateway.handle_callback(_tap())
+    gateway.handle_callback(_tap(update_id=9101, callback_id="cb-2"))
+
+    # The failed tap was still answered (no spinner left), and closed nothing.
+    assert adapter.answers == [("cb-1", None), ("cb-2", None)]
+    assert [item.id for item in inbox.items] == ["telegram-cb-9101"]
+    assert len(adapter.edits) == 1

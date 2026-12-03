@@ -17,17 +17,25 @@ from telegram import (
     Bot,
     BotCommand,
     BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     MenuButtonCommands,
     Message,
     ReplyParameters,
     Update,
 )
 from telegram.error import BadRequest, RetryAfter, TelegramError
-from telegram.ext import Application, ContextTypes, MessageHandler, filters
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 from telegram.warnings import PTBDeprecationWarning
 
 from pan.core.errors import TelegramFileTooBigError, TelegramPostError
-from pan.core.models import TelegramCredentials
+from pan.core.models import TelegramCredentials, TelegramKeyboard
 from pan.utils.config import TELEGRAM_RETRY_AFTER_MAX_SECONDS
 from pan.utils.logging import initialise_logger
 
@@ -35,14 +43,15 @@ logger = initialise_logger(__name__)
 
 # The only module that uses python-telegram-bot's Bot API client (ruff TID251 bans `telegram`
 # everywhere else but frontend/telegram, see decisions/0005-telegram.md). Vendor types stop
-# here: the gateway gets an IncomingTelegramMessage, and the reporter talks to the
-# TelegramAdapter seam (core.seams).
+# here: the gateway gets an IncomingTelegramMessage or IncomingTelegramCallback, and the
+# reporter talks to the TelegramAdapter seam (core.seams).
 
 # pan's acknowledgement on a message it accepted, as Slack's :eyes:.
 _EYES = "\N{EYES}"
 # getFile's answer for a file over the Bot API's download limit (its size was not declared).
 _FILE_TOO_BIG = "file is too big"
-# Telegram's answer to an edit that would change nothing (the status message already says it).
+# Telegram's answer to an edit that would change nothing (the status message already says it,
+# or the buttons are already gone).
 _NOT_MODIFIED = "message is not modified"
 # Bot API request URLs carry the bot token, and httpx logs each request at INFO; these
 # libraries' loggers are kept at WARNING so no URL is ever logged.
@@ -201,6 +210,53 @@ def incoming_message(
     )
 
 
+class IncomingTelegramCallback(BaseModel, frozen=True):
+    # One tap on a button under a message pan sent, with no vendor type left in it. The chat,
+    # message and its text come from the tapped message: all None when Telegram gives none (a
+    # button on an inline message), and only the text None when the message is too old for
+    # Telegram to give it. `data` is the button's callback data, None when it has none.
+    update_id: int
+    callback_id: str
+    sender_id: int
+    chat_id: int | None = None
+    chat_type: str | None = None
+    message_id: int | None = None
+    message_text: str | None = None
+    data: str | None = None
+
+
+def incoming_callback(update: Update) -> IncomingTelegramCallback | None:
+    # None for an update that is not a button tap.
+    query = update.callback_query
+    if query is None:
+        return None
+    tapped = query.message
+    return IncomingTelegramCallback(
+        update_id=update.update_id,
+        callback_id=query.id,
+        sender_id=query.from_user.id,
+        chat_id=tapped.chat.id if tapped is not None else None,
+        chat_type=tapped.chat.type if tapped is not None else None,
+        message_id=tapped.message_id if tapped is not None else None,
+        message_text=tapped.text if isinstance(tapped, Message) else None,
+        data=query.data,
+    )
+
+
+def _inline_markup(keyboard: TelegramKeyboard | None) -> InlineKeyboardMarkup | None:
+    # pan's keyboard as the Bot API's, one row; the only place InlineKeyboardMarkup is built.
+    if keyboard is None:
+        return None
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(button.label, callback_data=button.data)
+                for button in keyboard.buttons
+            ]
+        ]
+    )
+
+
 def _wait_seconds(flood_error: RetryAfter) -> float:
     # python-telegram-bot 22 warns that `retry_after` becomes a timedelta; read either shape.
     with warnings.catch_warnings():
@@ -294,16 +350,27 @@ class BotApiTelegramAdapter:
         except TelegramError as e:
             raise TelegramPostError(f"{action} failed: {type(e).__name__}") from None
 
-    def send_message(self, chat_id: int, text: str, *, reply_to: int | None = None) -> int:
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_to: int | None = None,
+        keyboard: TelegramKeyboard | None = None,
+    ) -> int:
         reply_parameters = (
             ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
             if reply_to is not None
             else None
         )
+        reply_markup = _inline_markup(keyboard)
 
         async def send(bot: Bot) -> int:
             sent = await bot.send_message(
-                chat_id=chat_id, text=text, reply_parameters=reply_parameters
+                chat_id=chat_id,
+                text=text,
+                reply_parameters=reply_parameters,
+                reply_markup=reply_markup,
             )
             return sent.message_id
 
@@ -318,6 +385,24 @@ class BotApiTelegramAdapter:
                     raise
 
         self._call("edit", edit)
+
+    def remove_keyboard(self, chat_id: int, message_id: int) -> None:
+        async def remove(bot: Bot) -> None:
+            try:
+                await bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id, reply_markup=None
+                )
+            except BadRequest as e:
+                if _NOT_MODIFIED not in str(e).lower():
+                    raise
+
+        self._call("edit", remove)
+
+    def answer_callback(self, callback_id: str, toast: str | None = None) -> None:
+        async def answer(bot: Bot) -> None:
+            await bot.answer_callback_query(callback_query_id=callback_id, text=toast)
+
+        self._call("answer", answer)
 
     def add_reaction(self, chat_id: int, message_id: int) -> None:
         async def react(bot: Bot) -> None:
@@ -377,11 +462,16 @@ class BotApiTelegramAdapter:
         }
         return sorted(senders)
 
-    def run_polling(self, on_message: Callable[[IncomingTelegramMessage], None]) -> None:
-        # Long polling (getUpdates) for new messages only. Pending updates are kept, so a
-        # message sent while the Mac slept arrives on wake (Telegram holds them 24 hours).
-        # `on_message` is synchronous (it writes files and calls the Bot API through this
-        # adapter), so it runs in a worker thread, off the polling loop. A failing handler is
+    def run_polling(
+        self,
+        on_message: Callable[[IncomingTelegramMessage], None],
+        on_callback: Callable[[IncomingTelegramCallback], None],
+    ) -> None:
+        # Long polling (getUpdates) for new messages and button taps only. Pending updates are
+        # kept, so a message sent while the Mac slept arrives on wake (Telegram holds them 24
+        # hours). `on_message` and `on_callback` are synchronous (they write files and call the
+        # Bot API through this adapter), so each runs in a worker thread, off the polling loop.
+        # A failing handler is
         # logged by its error's type only and never stops polling. Polling that cannot start
         # or stops on an error (a rejected token, say) raises TelegramPostError naming only the
         # error's type: the error's own text can hold the token, and launchd keeps stderr.
@@ -401,6 +491,13 @@ class BotApiTelegramAdapter:
             if incoming is not None:
                 await asyncio.to_thread(on_message, incoming)
 
+        async def handle_tap(
+            update: Update, _context: ContextTypes.DEFAULT_TYPE
+        ) -> None:  # pragma: no cover - live polling
+            tap = incoming_callback(update)
+            if tap is not None:
+                await asyncio.to_thread(on_callback, tap)
+
         async def on_error(
             _update: object, context: ContextTypes.DEFAULT_TYPE
         ) -> None:  # pragma: no cover - live polling
@@ -411,9 +508,13 @@ class BotApiTelegramAdapter:
                 self._token.get_secret_value(), post_init=share, post_stop=unshare
             )
             application.add_handler(MessageHandler(filters.ALL, handle))
+            application.add_handler(CallbackQueryHandler(handle_tap))
             application.add_error_handler(on_error)
             logger.info("telegram gateway starting long polling")
-            application.run_polling(allowed_updates=[Update.MESSAGE], drop_pending_updates=False)
+            application.run_polling(
+                allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
+                drop_pending_updates=False,
+            )
         except TelegramError as e:
             logger.warning(f"telegram gateway polling failed: {type(e).__name__}")
             raise TelegramPostError(f"polling failed: {type(e).__name__}") from None

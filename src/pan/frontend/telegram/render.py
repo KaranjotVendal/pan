@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from pan.core.events import PrivateDetails, SessionsListed, StatusChanged
+from pan.core.events import (
+    ChoiceUnclear,
+    PrivateDetails,
+    QuestionAsked,
+    SessionsListed,
+    StatusChanged,
+)
+from pan.core.models import TelegramButton, TelegramKeyboard
 from pan.frontend.slack_render import (
     PLAIN_MARKUP,
     LineEvent,
@@ -33,6 +40,50 @@ DOWNLOAD_FAILED_REPLY = "I couldn't download that file; please send it again."
 NEW_COMMAND_WITHOUT_REQUEST_REPLY = "Write the request after /new."
 # The line each downloaded file adds to the inbox item, after the caption.
 ATTACHED_FILE_LINE = "Attached file: {path}"
+
+
+# Tap-to-answer. The buttons under pan's question send `pan:<choice>`, the choice being what the
+# person would type: `yes` or `no` for one candidate, a number or `none` for several (`no` and
+# `none` already read as a decline). The gateway takes a tap as that typed reply.
+CALLBACK_DATA_PREFIX = "pan:"
+YES_CHOICE = "yes"
+NO_CHOICE = "no"
+NONE_CHOICE = "none"
+_CHOICE_LABELS = {YES_CHOICE: "Yes", NO_CHOICE: "No", NONE_CHOICE: "None"}
+# The toast for a tap on a question pan no longer asks (answered, expired or forgotten).
+CLOSED_QUESTION_TOAST = "This question has closed."
+
+
+def choice_label(choice: str) -> str:
+    # What the button for `choice` shows: Yes, No, None or the number.
+    return _CHOICE_LABELS.get(choice, choice)
+
+
+def _choice_button(choice: str) -> TelegramButton:
+    return TelegramButton(label=choice_label(choice), data=f"{CALLBACK_DATA_PREFIX}{choice}")
+
+
+def question_keyboard(candidate_count: int) -> TelegramKeyboard:
+    # Yes and No for one candidate; 1, 2, ... and None for several.
+    if candidate_count == 1:
+        choices = [YES_CHOICE, NO_CHOICE]
+    else:
+        choices = [str(number) for number in range(1, candidate_count + 1)] + [NONE_CHOICE]
+    return TelegramKeyboard(buttons=[_choice_button(choice) for choice in choices])
+
+
+def keyboard_for(event: LineEvent) -> TelegramKeyboard | None:
+    # The buttons under pan's question, also when it asks again; no other message has any.
+    if isinstance(event, QuestionAsked):
+        return question_keyboard(len(event.candidate_labels))
+    if isinstance(event, ChoiceUnclear):
+        return question_keyboard(event.candidate_count)
+    return None
+
+
+def picked_question_text(question_text: str, choice: str) -> str:
+    # pan's question once tapped: its text and the choice, so the chat shows what was picked.
+    return f"{question_text}\n\nYou picked: {choice_label(choice)}"
 
 
 def _clock_time(moment: datetime) -> str:

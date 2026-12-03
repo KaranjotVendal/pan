@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
+from enum import StrEnum
 
+from pan.backend.confirmations import live_pending
 from pan.core.errors import TelegramFileTooBigError, TelegramPostError
 from pan.core.models import Conversation, InboxItem, ThreadSource, WorkerStatus
 from pan.core.seams import (
     AttachmentStore,
     Clock,
     InboxStore,
+    PendingConfirmations,
     ReplyIndex,
     TelegramAdapter,
     ThreadMap,
@@ -16,16 +21,20 @@ from pan.core.seams import (
 from pan.frontend.help import HelpRequest, parse_help_request, render_cli_help
 from pan.frontend.telegram.adapter import (
     IncomingAttachment,
+    IncomingTelegramCallback,
     IncomingTelegramMessage,
     TelegramMessageKind,
 )
 from pan.frontend.telegram.render import (
     ATTACHED_FILE_LINE,
+    CALLBACK_DATA_PREFIX,
+    CLOSED_QUESTION_TOAST,
     DOWNLOAD_FAILED_REPLY,
     NEW_COMMAND_WITHOUT_REQUEST_REPLY,
     OVERSIZE_REPLY,
     UNSUPPORTED_MEDIA_REPLY,
     message_parts,
+    picked_question_text,
 )
 from pan.utils.config import (
     TELEGRAM_ATTACHMENT_MAX_BYTES,
@@ -53,6 +62,13 @@ _UNSUPPORTED_KINDS = frozenset(
 )
 # Inbox item ids from Telegram, apart from Slack event ids and pan share items.
 INBOX_ID_PREFIX = "telegram-"
+# Inbox item ids for a button tap, apart from typed messages' (`telegram-<update id>`).
+CALLBACK_INBOX_ID_PREFIX = f"{INBOX_ID_PREFIX}cb-"
+# A tap's callback data: pan's prefix, then yes, no, none or one digit from 1 to 9. Anything
+# else is not a button pan made.
+_TAPPED_CHOICE = re.compile(rf"^{re.escape(CALLBACK_DATA_PREFIX)}(yes|no|none|[1-9])$")
+# How many tapped questions the gateway remembers (in memory) to refuse a second tap on one.
+_PICKED_QUESTIONS_MAX = 500
 # The name a person may type before a request out of Slack habit, besides the bot's username.
 _PAN_NAME = "pan"
 
@@ -126,6 +142,20 @@ def live_tied_conversations(thread_map: ThreadMap) -> list[Conversation]:
     ]
 
 
+def tapped_choice(data: str | None) -> str | None:
+    # The choice a tap sends (`yes`, `no`, `none` or a digit), or None for any other data.
+    if data is None:
+        return None
+    matched = _TAPPED_CHOICE.match(data)
+    return matched.group(1) if matched is not None else None
+
+
+class _TapOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    CLOSED = "closed"
+    DROPPED = "dropped"
+
+
 def telegram_help_request(text: str) -> HelpRequest | None:
     # `help`, `help relay`, `relay --help` as in Slack, and Telegram's `/help` and `/start`
     # (also as `/help@pan_bot`), each with at most one command name after it.
@@ -142,7 +172,8 @@ class TelegramGateway:
     # bot are taken; anyone else's, a group's, a bot's and pan's own are dropped silently (one
     # log line, no value). Help is the one message it answers itself. A reply joins the request
     # its parent belongs to (the reply index); a parent the index does not know becomes the
-    # root. Every message is addressed to pan, so every item counts as mentioned.
+    # root. Every message is addressed to pan, so every item counts as mentioned. A tap on a
+    # button under pan's question becomes the same item the typed answer would (handle_callback).
     def __init__(
         self,
         adapter: TelegramAdapter,
@@ -151,6 +182,7 @@ class TelegramGateway:
         clock: Clock,
         *,
         attachments: AttachmentStore,
+        confirmations: PendingConfirmations,
         live_conversations: Callable[[], list[Conversation]],
         owner_user_id: int,
     ) -> None:
@@ -159,8 +191,14 @@ class TelegramGateway:
         self._reply_index = reply_index
         self._clock = clock
         self._attachments = attachments
+        self._confirmations = confirmations
         self._live_conversations = live_conversations
         self._owner_user_id = owner_user_id
+        # The questions already tapped, by (chat id, message id), newest last: a second tap on
+        # one (sent before its buttons were gone) is refused. Under a lock, as each tap is
+        # handled in a worker thread.
+        self._picked_questions: OrderedDict[tuple[int, int], None] = OrderedDict()
+        self._picked_lock = threading.Lock()
 
     def prune_attachments(self) -> None:
         # At start and then every ATTACHMENT_PRUNE_INTERVAL_SECONDS: delete attachment folders
@@ -206,6 +244,116 @@ class TelegramGateway:
         else:
             logger.info(
                 f"telegram gateway ignored a message update={message.update_id} kind={message.kind}"
+            )
+
+    def handle_callback(self, callback: IncomingTelegramCallback) -> None:
+        # A tap on a button under pan's question. Taken only from the owner in their private
+        # chat, with data from a button pan made, on a message the reply index records as pan's
+        # (which also names its request), while that request's question is still open and the
+        # question has not been tapped already. It becomes the inbox item the typed answer would
+        # make, so `pan confirm` and every gate see a tap exactly as a typed reply. Every tap is
+        # answered (it stops the spinner); one on a closed question gets CLOSED_QUESTION_TOAST
+        # and no item; anything else is dropped with one value-free log line. An accepted tap
+        # takes the buttons away and adds "You picked: <choice>" to the question.
+        choice = tapped_choice(callback.data)
+        outcome = _TapOutcome.DROPPED
+        try:
+            outcome = self._take_tap(callback, choice)
+        finally:
+            self._answer_tap(
+                callback, CLOSED_QUESTION_TOAST if outcome is _TapOutcome.CLOSED else None
+            )
+        if outcome is _TapOutcome.ACCEPTED and choice is not None:
+            self._close_question(callback, choice)
+
+    def _take_tap(self, callback: IncomingTelegramCallback, choice: str | None) -> _TapOutcome:
+        if (
+            callback.sender_id != self._owner_user_id
+            or callback.chat_type != _PRIVATE_CHAT
+            or callback.chat_id is None
+            or callback.message_id is None
+        ):
+            logger.warning(
+                f"telegram gateway dropped a tap not from the owner's private chat "
+                f"update={callback.update_id}"
+            )
+            return _TapOutcome.DROPPED
+        if choice is None:
+            logger.warning(
+                f"telegram gateway dropped a tap with unknown data update={callback.update_id}"
+            )
+            return _TapOutcome.DROPPED
+        question_key = (callback.chat_id, callback.message_id)
+        conversation = self._tapped_conversation(callback.chat_id, callback.message_id)
+        with self._picked_lock:
+            if conversation is None or question_key in self._picked_questions:
+                logger.info(
+                    f"telegram gateway refused a tap on a closed question update={callback.update_id}"
+                )
+                return _TapOutcome.CLOSED
+            self._inbox.append(
+                InboxItem(
+                    id=f"{CALLBACK_INBOX_ID_PREFIX}{callback.update_id}",
+                    author=str(callback.sender_id),
+                    conversation=conversation,
+                    is_thread_reply=True,
+                    raw_text=choice,
+                    received_at=self._clock.now(),
+                    mentioned=True,
+                )
+            )
+            self._picked_questions[question_key] = None
+            while len(self._picked_questions) > _PICKED_QUESTIONS_MAX:
+                self._picked_questions.popitem(last=False)
+        logger.info(
+            f"telegram gateway appended a tap update={callback.update_id} "
+            f"conversation={conversation.key} choice={choice}"
+        )
+        return _TapOutcome.ACCEPTED
+
+    def _tapped_conversation(self, chat_id: int, message_id: int) -> Conversation | None:
+        # The request whose open question the tapped message belongs to: the message must be
+        # one pan sent (the reply index says so, and gives its root), and the request must
+        # still have a live question. None when the question is closed.
+        place = Conversation.telegram(str(message_id), chat_id).place or ""
+        sent = self._reply_index.lookup(ThreadSource.TELEGRAM, place, str(message_id))
+        if sent is None or not sent.sent_by_pan:
+            return None
+        conversation = Conversation.telegram(sent.root_id, chat_id)
+        if live_pending(self._confirmations.get(conversation), self._clock.now()) is None:
+            return None
+        return conversation
+
+    def _answer_tap(self, callback: IncomingTelegramCallback, toast: str | None) -> None:
+        try:
+            self._adapter.answer_callback(callback.callback_id, toast)
+        except TelegramPostError as e:
+            logger.warning(
+                f"telegram gateway could not answer a tap update={callback.update_id}: {e}"
+            )
+
+    def _close_question(self, callback: IncomingTelegramCallback, choice: str) -> None:
+        # The buttons taken away, then the choice added to the question's text (when Telegram
+        # still gives that text). A failure is logged only: the answer is already in the inbox.
+        if callback.chat_id is None or callback.message_id is None:
+            return
+        try:
+            self._adapter.remove_keyboard(callback.chat_id, callback.message_id)
+        except TelegramPostError as e:
+            logger.warning(
+                f"telegram gateway could not remove a question's buttons update={callback.update_id}: {e}"
+            )
+        if callback.message_text is None:
+            return
+        try:
+            self._adapter.edit_message(
+                callback.chat_id,
+                callback.message_id,
+                picked_question_text(callback.message_text, choice),
+            )
+        except TelegramPostError as e:
+            logger.warning(
+                f"telegram gateway could not mark a question picked update={callback.update_id}: {e}"
             )
 
     def _is_echo(self, message: IncomingTelegramMessage) -> bool:

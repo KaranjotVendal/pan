@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from inbox_fakes import FakeInboxDirectory
 from project_map_fakes import FakeProjectMapSource
 from pydantic import SecretStr
 from reporter_fakes import RecordingReporter
@@ -31,6 +32,7 @@ from pan.core.errors import (
     DiscardNotRequestedError,
     NoExactMatchError,
     TelegramPostError,
+    UnansweredQuestionError,
 )
 from pan.core.events import AnswerReady, ThreadNotice, ThreadNoticeReason
 from pan.core.models import (
@@ -51,6 +53,7 @@ from pan.data.reply_index import FileReplyIndex, reply_index_path
 from pan.data.threadmap import FileThreadMap
 from pan.frontend.slack_render import UNUSABLE_ITEM_REPLY
 from pan.frontend.telegram.adapter import (
+    IncomingTelegramCallback,
     IncomingTelegramMessage,
     TelegramMessageKind,
 )
@@ -442,6 +445,7 @@ def test_done_discard_typed_in_telegram_passes_the_gate_end_to_end(
         MemoryReplyIndex(),
         SystemClock(),
         attachments=MemoryAttachmentStore(),
+        confirmations=FilePendingConfirmations(confirmations_path(config.paths.threads)),
         live_conversations=list,
         owner_user_id=OWNER_USER_ID,
     )
@@ -545,6 +549,7 @@ def test_a_plain_yes_after_pans_question_answers_it_in_that_request(
         reply_index,
         SystemClock(),
         attachments=MemoryAttachmentStore(),
+        confirmations=FilePendingConfirmations(confirmations_path(config.paths.threads)),
         live_conversations=list,
         owner_user_id=OWNER_USER_ID,
     )
@@ -567,6 +572,86 @@ def test_a_plain_yes_after_pans_question_answers_it_in_that_request(
     assert entry["item"]["is_thread_reply"] is True
     assert entry["open_question"]["answered_by_requester"] is True
     assert entry["open_question"]["answer_text"] == "yes"
+
+
+@pytest.mark.parametrize(
+    "tapped, choice, expected_sent",
+    [("pan:2", "2", True), ("pan:none", "2", False), ("pan:1", "2", False)],
+    ids=["tapped-2-confirms-2", "tapped-none-refuses", "tapped-1-does-not-confirm-2"],
+)
+def test_a_tapped_answer_passes_pan_confirm_exactly_as_a_typed_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tapped: str,
+    choice: str,
+    expected_sent: bool,
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    _use_telegram(monkeypatch)
+    terminal_host = FakeTerminalHost()
+    terminal_host.add(make_terminal("t12", name="pan-backend"))
+    terminal_host.add(make_terminal("t13", name="pan-docs"))
+    monkeypatch.setattr(wiring, "build_terminal_host", lambda kind: terminal_host)
+    monkeypatch.setattr(wiring, "ShellPlannotatorInboxAdapter", FakeInboxDirectory)
+    reply_index = FileReplyIndex(reply_index_path(config.paths.threads))
+    asked_at = datetime.now(UTC)
+    reply_index.record(_TELEGRAM, _ROOT, sent_by_pan=False, now=asked_at)
+    reply_index.record(_TELEGRAM, "501", sent_by_pan=True, now=asked_at)
+    confirmations = FilePendingConfirmations(confirmations_path(config.paths.threads))
+    confirmations.put(
+        PendingConfirmation(
+            conversation=_TELEGRAM,
+            selector="pan",
+            task="add the tests",
+            requester=str(OWNER_USER_ID),
+            candidates=[
+                ConfirmationCandidate(
+                    address="t12", name="pan-backend", cwd=Path("/tmp/x"), label="a"
+                ),
+                ConfirmationCandidate(
+                    address="t13", name="pan-docs", cwd=Path("/tmp/x"), label="b"
+                ),
+            ],
+            created_at=asked_at,
+        )
+    )
+    gateway = TelegramGateway(
+        FakeTelegramAdapter(),
+        FileInboxStore(config.paths.inbox),
+        reply_index,
+        SystemClock(),
+        attachments=MemoryAttachmentStore(),
+        confirmations=confirmations,
+        live_conversations=list,
+        owner_user_id=OWNER_USER_ID,
+    )
+
+    gateway.handle_callback(
+        IncomingTelegramCallback(
+            update_id=9003,
+            callback_id="cb-1",
+            sender_id=OWNER_USER_ID,
+            chat_id=OWNER_CHAT_ID,
+            chat_type="private",
+            message_id=501,
+            message_text="Which session?",
+            data=tapped,
+        )
+    )
+    drained = runner.invoke(cli.app, ["inbox", "drain", "--json"])
+    (entry,) = json.loads(drained.output)
+    assert entry["open_question"]["answered_by_requester"] is True
+    result = runner.invoke(
+        cli.app, ["confirm", "--thread", _ROOT, "--channel", OWNER_PLACE, "--choice", choice]
+    )
+
+    if expected_sent:
+        assert result.exit_code == 0, result.output
+        assert [address for address, _text in terminal_host.sent] == ["t13"]
+    else:
+        # Exit 34 at the CLI's error boundary.
+        assert isinstance(result.exception, UnansweredQuestionError)
+        assert terminal_host.sent == []
 
 
 _DONE = ["done", "--thread", _ROOT, "--channel", OWNER_PLACE]

@@ -39,6 +39,21 @@ what Telegram adds and where it goes.
   before the item is appended, so the orchestrator and the gates read the same text as when it
   is typed; this is spelling, not deciding what a message means. `done --discard` has no menu
   entry on purpose: it stays typed (or `/done --discard`).
+- **Tap-to-answer.** pan's question is sent with inline buttons (`Yes`/`No` for one candidate,
+  `1`..`n` and `None` for several; callback data `pan:<choice>`), built from a pan-owned
+  `TelegramKeyboard` that only the adapter turns into the Bot API's markup. The gateway polls
+  `callback_query` updates too and turns a tap into the inbox item typing the same word would make
+  (`yes`, `no`, `none` or the number, in the tapped question's request, id
+  `telegram-cb-<update id>`), so the gateway still decides nothing and `pan confirm`'s gates see a
+  tap as a typed reply. It takes a tap only from the owner in their private chat, with data from a
+  pan button, on a message the reply index records as pan's, while that request's question is
+  still open (`PendingConfirmations`, not expired), and not on a question already tapped: the
+  gateway keeps the last 500 tapped questions in memory, so a second tap sent before the buttons
+  were removed is refused. After a restart the in-memory set is empty, but the accepted tap's
+  buttons were already removed, and a question pan has since confirmed or cancelled is closed by
+  the open-question check. A refused tap gets the toast "This question has closed."; every tap is
+  answered so the client's spinner stops. A tap records nothing in the reply index and does not
+  move the latest request, as a typed reply in an existing request does not.
 - **A separate process.** `pan telegram-gateway` (launchd agent `com.pan.telegram`) runs long
   polling next to the Slack gateway instead of inside it, so either restarts without the other
   and a Telegram-only setup needs no Slack tokens. `pan service install` installs it only when

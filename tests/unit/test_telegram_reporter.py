@@ -15,6 +15,7 @@ from telegram_fakes import (
 from pan.core.errors import TelegramPostError
 from pan.core.events import (
     AnswerReady,
+    ChoiceUnclear,
     CleanupFailed,
     Event,
     NoSessionMatches,
@@ -37,6 +38,8 @@ from pan.core.models import (
     SessionRole,
     SessionSummary,
     StatusState,
+    TelegramButton,
+    TelegramKeyboard,
     ThreadSource,
 )
 from pan.frontend.telegram.reporter import TelegramReporter
@@ -232,6 +235,58 @@ def test_each_line_and_answer_is_one_plain_reply_to_the_root(
     assert [(sent.chat_id, sent.reply_to, sent.text) for sent in adapter.sent] == [
         (OWNER_CHAT_ID, _ROOT, expected_text)
     ]
+    assert reply_index.roots() == {"500": str(_ROOT)}
+
+
+def _keyboard(*pairs: tuple[str, str]) -> TelegramKeyboard:
+    return TelegramKeyboard(
+        buttons=[TelegramButton(label=label, data=data) for label, data in pairs]
+    )
+
+
+_YES_NO = _keyboard(("Yes", "pan:yes"), ("No", "pan:no"))
+
+
+@pytest.mark.parametrize(
+    "event, expected_keyboard",
+    [
+        (QuestionAsked(candidate_labels=["pan-a"]), _YES_NO),
+        (
+            QuestionAsked(candidate_labels=["pan-a", "pan-b"]),
+            _keyboard(("1", "pan:1"), ("2", "pan:2"), ("None", "pan:none")),
+        ),
+        (
+            QuestionAsked(candidate_labels=["pan-a", "pan-b", "pan-c"]),
+            _keyboard(("1", "pan:1"), ("2", "pan:2"), ("3", "pan:3"), ("None", "pan:none")),
+        ),
+        (ChoiceUnclear(candidate_count=1), _YES_NO),
+        (
+            ChoiceUnclear(candidate_count=2),
+            _keyboard(("1", "pan:1"), ("2", "pan:2"), ("None", "pan:none")),
+        ),
+        (ThreadNotice(reason=ThreadNoticeReason.NOT_SENT), None),
+        (AnswerReady(text="done"), None),
+    ],
+    ids=[
+        "one-candidate",
+        "two-candidates",
+        "three-candidates",
+        "asked-again-one",
+        "asked-again-several",
+        "notice",
+        "answer",
+    ],
+)
+def test_pans_question_carries_tap_to_answer_buttons(
+    event: Event, expected_keyboard: TelegramKeyboard | None
+) -> None:
+    reporter, adapter, reply_index = _reporter()
+
+    reporter.report(_CONVERSATION, event)
+
+    ((sent,),) = [adapter.sent]
+    assert sent.keyboard == expected_keyboard
+    # The question is recorded like any message pan sends, so a tap on it finds its request.
     assert reply_index.roots() == {"500": str(_ROOT)}
 
 

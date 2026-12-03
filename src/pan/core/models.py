@@ -555,6 +555,19 @@ class SlackConfig(BaseModel, frozen=True):
     socket_mode: bool = True
 
 
+class TelegramButton(BaseModel, frozen=True):
+    # One inline button: what it shows, and the callback data a tap sends back (at most 64
+    # bytes, the Bot API's limit).
+    label: str
+    data: str
+
+
+class TelegramKeyboard(BaseModel, frozen=True):
+    # The inline buttons under a message pan sends, in one row. pan's own shape: the adapter
+    # alone builds the Bot API's InlineKeyboardMarkup from it.
+    buttons: list[TelegramButton]
+
+
 class TelegramConfig(BaseModel, frozen=True):
     # The one Telegram user pan accepts messages from, in a private chat with pan's bot (find
     # it with `pan telegram whoami`). One user means one chat, so message ids never collide.

@@ -19,6 +19,23 @@ as it works.
   to `new: <text>`, `/check`, `/done` and `/sessions` to their words, the rest kept as typed.
   `/new` alone gets "Write the request after /new." and appends nothing. Unknown commands, and
   commands addressed to another bot, pass through unchanged.
+- Tap-to-answer buttons in Telegram. pan's question (`QuestionAsked`, and the re-ask after
+  `ChoiceUnclear`) is sent with an inline keyboard: `Yes` / `No` (`pan:yes`, `pan:no`) for one
+  candidate, `1`, `2`, ... and `None` (`pan:<n>`, `pan:none`) for several
+  (`frontend/telegram/render.question_keyboard`, a pan-owned `TelegramKeyboard` /
+  `TelegramButton` in `core/models.py`; the adapter alone builds the Bot API's
+  `InlineKeyboardMarkup`). The Telegram gateway now also polls `callback_query` updates
+  (`IncomingTelegramCallback`, `TelegramGateway.handle_callback`): a tap from the owner in their
+  private chat, with data from a pan button, on a message the reply index records as pan's, while
+  that request's question is still open, becomes the inbox item the typed answer would make (raw
+  text `yes`, `no`, `none` or the number, that request's conversation, a thread reply, id
+  `telegram-cb-<update id>`), so `pan confirm` and its gates see a tap exactly as a typed reply.
+  Nothing is recorded in the reply index and the latest request does not move. Every tap is
+  answered (the spinner stops); an accepted one takes the buttons away and adds "You picked:
+  <choice>" to the question; a tap on a closed question (unknown message, no open question, or one
+  already tapped) gets the toast "This question has closed." and no item; anything else is
+  dropped with a value-free log line. New `TelegramAdapter` seam methods `remove_keyboard` and
+  `answer_callback`, and `send_message` takes an optional `keyboard`. Slack is unchanged.
 - `pan share <url> [--note <text>]` and `pan share --stdin` (`frontend/share.py`): share a link from
   an iPhone (a Shortcuts "Run Script Over SSH" action on a key forced to `pan share --stdin`) and
   have pan handle it like an `@pan` message. It posts "Shared from phone: <url>" with the note

@@ -11,11 +11,12 @@ from pan.core.events import (
     SessionsListed,
     StatusChanged,
 )
-from pan.core.models import Conversation
+from pan.core.models import Conversation, TelegramKeyboard
 from pan.core.seams import Clock, ReplyIndex, TelegramAdapter
 from pan.frontend.slack_format import redact_paths
 from pan.frontend.slack_render import LineEvent
 from pan.frontend.telegram.render import (
+    keyboard_for,
     line_message_text,
     message_parts,
     private_details_message_text,
@@ -40,7 +41,8 @@ def _message_id(text: str, conversation: Conversation) -> int:
 class TelegramReporter:
     # The Reporter (core.seams) for a Telegram chat: each event rendered as plain text
     # (frontend.telegram.render) and sent through the TelegramAdapter as a reply to the
-    # request's root message (the conversation's id). The status message is sent once and then
+    # request's root message (the conversation's id). pan's question (QuestionAsked, and
+    # ChoiceUnclear asking again) carries tap-to-answer buttons. The status message is sent once and then
     # edited in place. Every message pan sends is recorded in the reply index, so a reply to it
     # finds its request. Local paths are cut from everything but the private details and the
     # sessions list, which go only to the requester (the chat is a private one with them). A
@@ -54,7 +56,11 @@ class TelegramReporter:
         if isinstance(event, StatusChanged):
             return self._report_status(conversation, event)
         if isinstance(event, LineEvent):
-            self._send(conversation, redact_paths(line_message_text(event)))
+            self._send(
+                conversation,
+                redact_paths(line_message_text(event)),
+                keyboard=keyboard_for(event),
+            )
         elif isinstance(event, AnswerReady):
             self._send(conversation, redact_paths(event.text))
         elif isinstance(event, ScreenCaptured):
@@ -87,15 +93,27 @@ class TelegramReporter:
                 return None
         return str(self._send_one(conversation, text))
 
-    def _send(self, conversation: Conversation, text: str) -> None:
-        for part in message_parts(text):
-            self._send_one(conversation, part)
-        logger.info(f"telegram sent conversation={conversation.key} len={len(text)}")
+    def _send(
+        self, conversation: Conversation, text: str, *, keyboard: TelegramKeyboard | None = None
+    ) -> None:
+        # A keyboard (pan's question) goes under the last part, the one the person reads last.
+        parts = message_parts(text)
+        for index, part in enumerate(parts):
+            is_last = index == len(parts) - 1
+            self._send_one(conversation, part, keyboard=keyboard if is_last else None)
+        logger.info(
+            f"telegram sent conversation={conversation.key} len={len(text)} "
+            f"buttons={len(keyboard.buttons) if keyboard is not None else 0}"
+        )
 
-    def _send_one(self, conversation: Conversation, text: str) -> int:
+    def _send_one(
+        self, conversation: Conversation, text: str, *, keyboard: TelegramKeyboard | None = None
+    ) -> int:
         chat_id = conversation.telegram_chat_id()
         root_message_id = _message_id(conversation.id, conversation)
-        message_id = self._adapter.send_message(chat_id, text, reply_to=root_message_id)
+        message_id = self._adapter.send_message(
+            chat_id, text, reply_to=root_message_id, keyboard=keyboard
+        )
         try:
             self._reply_index.record(
                 conversation, str(message_id), sent_by_pan=True, now=self._clock.now()
