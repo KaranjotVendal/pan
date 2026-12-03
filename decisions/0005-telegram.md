@@ -33,6 +33,12 @@ what Telegram adds and where it goes.
   reply to an unknown parent makes that parent the root. Every message pan sends is recorded
   `sent_by_pan`, which is also the echo guard. Continuing by default was the person's choice: on a
   phone, swipe-replying to every follow-up is the friction the Slack thread does not have.
+- **Command menu.** At start the gateway sets the bot's commands (`/new`, `/check`, `/done`,
+  `/sessions`, `/help`) for the owner's chat only and its menu button to that list. A command is
+  rewritten to the words it stands for (`/new <text>` to `new: <text>`, `/check` to `check`)
+  before the item is appended, so the orchestrator and the gates read the same text as when it
+  is typed; this is spelling, not deciding what a message means. `done --discard` has no menu
+  entry on purpose: it stays typed (or `/done --discard`).
 - **A separate process.** `pan telegram-gateway` (launchd agent `com.pan.telegram`) runs long
   polling next to the Slack gateway instead of inside it, so either restarts without the other
   and a Telegram-only setup needs no Slack tokens. `pan service install` installs it only when

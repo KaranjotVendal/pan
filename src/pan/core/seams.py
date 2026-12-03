@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -71,6 +71,12 @@ class TelegramAdapter(Protocol):
     # Download a file the person sent (getFile) into `destination`, a file the
     # AttachmentStore reserved. The download URL holds the token: it is never logged.
     def download_file(self, file_id: str, destination: Path) -> None: ...
+
+    # The bot's command menu in one chat only: each (name, description), typed as /<name>.
+    def set_chat_commands(self, chat_id: int, commands: Sequence[tuple[str, str]]) -> None: ...
+
+    # Make the chat's menu button open the command list.
+    def show_commands_menu(self, chat_id: int) -> None: ...
 
 
 class AttachmentStore(Protocol):

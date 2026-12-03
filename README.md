@@ -183,6 +183,14 @@ owner, in their private chat with pan's bot.
   a new request.
 - Answers come only when you ask, as in Slack: `check`, or "reply here" in the request.
 - `help`, `/help` and `/start` get the help text at once, from the gateway itself.
+- The bot's menu (the button next to the message box, or typing `/`) lists `/new`, `/check`,
+  `/done`, `/sessions` and `/help`; the Telegram gateway sets it for your chat only each time it
+  starts (a failure is logged and the gateway runs on). A command stands for the words you would
+  type: `/new <request>` is `new: <request>`, `/check` is `check`, `/done` is `done`, `/sessions`
+  is `sessions`, also written `/check@<bot username>` and in any letter case. Text after the
+  command is kept as typed (`/done --discard` is `done --discard`), and a photo's or file's
+  caption is read the same way. `/new` with nothing after it gets "Write the request after
+  /new." and reaches nothing. Other `/` commands go to pan as typed.
 - Type commands without `@pan` (every message in the chat is to pan): `done --discard`, `check`.
   A leading `@pan` or `@<bot username>` is ignored, so `@pan done --discard` works too, and pan's
   own replies write commands the way you type them here, for example `send "done --discard"`.

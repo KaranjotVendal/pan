@@ -168,6 +168,16 @@ TELEGRAM_MESSAGE_PART_MAX_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH - 16
 # When Telegram's flood control asks pan to wait, a send waits once if the wait is at most this
 # many seconds, then tries again; a longer wait fails the send.
 TELEGRAM_RETRY_AFTER_MAX_SECONDS = 5.0
+# The commands in the bot's menu, set for the owner's private chat only when the Telegram gateway
+# starts: each command's name (typed as /<name>) and its short description. The gateway rewrites
+# /new, /check, /done and /sessions to the words they stand for; /help it answers itself.
+TELEGRAM_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("new", "Start a new request"),
+    ("check", "Where the latest request has got to"),
+    ("done", "Close the latest request"),
+    ("sessions", "List running sessions"),
+    ("help", "What pan can do"),
+)
 
 # pan's status message in a thread shows the task as a short label, cut to this many characters.
 STATUS_LABEL_MAX_LENGTH = 80
