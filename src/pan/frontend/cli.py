@@ -62,7 +62,6 @@ from pan.core.errors import (
     GitWorktreeError,
     HandoffTargetNotFoundError,
     InboxError,
-    InvalidShareError,
     NoExactMatchError,
     NotAwaitingHandoffError,
     NotPanSessionError,
@@ -71,8 +70,6 @@ from pan.core.errors import (
     ProjectMapUnavailableError,
     ServiceError,
     SessionBusyError,
-    ShareNotConfiguredError,
-    ShareNotQueuedError,
     SlackPostError,
     SpawnError,
     TargetAmbiguousError,
@@ -108,14 +105,6 @@ from pan.frontend.hooks.inbox_link import inbox_link_hook
 from pan.frontend.hooks.notification import notification_hook
 from pan.frontend.hooks.session_start import session_start_hook
 from pan.frontend.hooks.stop import stop_hook
-from pan.frontend.share import (
-    SharedLink,
-    parse_share_stdin,
-    share_link,
-    share_reply_line,
-    share_target,
-    shared_link,
-)
 from pan.frontend.slack_render import listed_sessions, sessions_to_show
 from pan.frontend.watcher import WatchdogInboxWatcher
 from pan.frontend.wiring import Wiring, load_wiring
@@ -125,7 +114,6 @@ from pan.utils.config import (
     LAUNCHD_TELEGRAM_SERVICE_NAME,
     READ_FULL_HISTORY_LINES,
     READ_RECENT_LINES,
-    SHARE_STDIN_MAX_BYTES,
 )
 from pan.utils.credentials import (
     DEFAULT_CREDENTIALS_PATH,
@@ -188,9 +176,6 @@ _EXIT_CODES: dict[type[PanError], int] = {
     HandoffTargetNotFoundError: 38,
     TargetInOtherProjectError: 39,
     ProjectMapUnavailableError: 40,
-    InvalidShareError: 41,
-    ShareNotConfiguredError: 42,
-    ShareNotQueuedError: 43,
     TelegramPostError: 44,
 }
 
@@ -542,52 +527,6 @@ def conversation_for(thread: str, channel: str) -> Conversation:
     # The conversation a command's --thread and --channel name: a `tg:<chat>` channel is a
     # Telegram chat, anything else a Slack channel.
     return Conversation.for_place(thread, channel)
-
-
-@app.command()
-def share(
-    url: str | None = typer.Argument(None, help="the https link to share"),
-    note: str | None = typer.Option(None, "--note", help="what to do with the link"),
-    from_stdin: bool = typer.Option(  # noqa: FBT001 - Typer, not a caller, passes CLI flags
-        False, "--stdin", help="read the link (first line) and the note (the rest) from stdin"
-    ),
-) -> None:
-    """Share a link as if you had sent it to @pan in Slack: post "Shared from phone: <link>" (and
-    the note) as a new message in the configured share channel, queue it as your request in that
-    message's thread, and print the thread's link. Made for an iPhone Shortcut over SSH (--stdin).
-    Exit 41: no usable https link (or a note too long); exit 42: no share section in the config;
-    exit 10: the share author is not allowed in that channel. Nothing is posted on any of them.
-    Exit 43: posted but not queued; the thread's link is still printed, and pan says in the
-    thread to mention @pan there to try again."""
-    link = _shared_link_input(url, note, from_stdin=from_stdin)
-    wiring = load_wiring()
-    target = share_target(wiring.config)
-    try:
-        conversation = share_link(
-            link=link,
-            share=target,
-            slack=wiring.slack,
-            inbox_store=wiring.inbox_store,
-            clock=wiring.clock,
-            id_gen=UuidGen(),
-        )
-    except ShareNotQueuedError as error:
-        # Posted but not queued: the link still goes to stdout, so the phone can open the
-        # thread (where pan said how to try again) instead of sharing again blindly.
-        typer.echo(share_reply_line(wiring.slack, error.conversation))
-        raise
-    typer.echo(share_reply_line(wiring.slack, conversation))
-
-
-def _shared_link_input(url: str | None, note: str | None, *, from_stdin: bool) -> SharedLink:
-    if from_stdin:
-        if url is not None or note is not None:
-            raise InvalidShareError("with --stdin, the link and the note come from stdin only")
-        # One byte past the limit, so more input than pan reads is refused, not cut.
-        return parse_share_stdin(sys.stdin.buffer.read(SHARE_STDIN_MAX_BYTES + 1))
-    if url is None:
-        raise InvalidShareError("give the link, or --stdin")
-    return shared_link(url, note)
 
 
 def _extract_cwd(raw_stdin: str) -> str | None:

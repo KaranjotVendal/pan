@@ -145,12 +145,6 @@ REPLY_INDEX_MAX_ENTRIES = 5000
 # rename a thread "Done: <its name>"; only the newest this many are kept.
 TOPIC_NAMES_MAX_ENTRIES = 1000
 
-# `pan share` (a link shared from the person's phone over SSH) reads at most this many bytes of
-# stdin; more is refused. The link and the note are each at most the given number of characters.
-SHARE_STDIN_MAX_BYTES = 8192
-SHARE_URL_MAX_LENGTH = 2000
-SHARE_NOTE_MAX_LENGTH = 2000
-
 # Slack mrkdwn converter tunables (Principle 7 — named, not inlined in slack_format.py).
 # The sentinel template stashes a protected region behind a NUL-delimited key that survives
 # every later regex pass, then is restored verbatim (adapted from Hermes' `\x00SL<n>\x00`).
@@ -205,7 +199,7 @@ HELP_FLAG_TOKENS: frozenset[str] = frozenset({"--help", "-h"})
 # truncated (and reduced to a safe charset in help.py) before it is posted.
 HELP_ECHOED_COMMAND_MAX_LENGTH = 40
 # The commands worth listing to a phone user. The rest (gateway, watcher, service, hook, inbox,
-# threads, spawn, post, telegram, share) are launchd-, dev- or shortcut-only, so they are dropped
+# threads, spawn, post, telegram) are launchd- or dev-only, so they are dropped
 # from the listing; asking for one by name (`help inbox`) still renders it, so nothing is
 # hard-blocked.
 HELP_USER_FACING_COMMANDS: tuple[str, ...] = (
@@ -279,8 +273,9 @@ Reply to a message of a request to follow it up.
 
 # Config keys pan once had and no longer reads. A config holding them still loads; load_config
 # names them in a warning. `project_map` picked pan's built-in map or another source; pan now
-# always reads herdrmap's (decisions/0004-project-routing.md).
-REMOVED_TOP_LEVEL_CONFIG_KEYS: tuple[str, ...] = ("defaults", "gated_ops", "project_map")
+# always reads herdrmap's (decisions/0004-project-routing.md). `share` configured `pan share`,
+# removed now that links are shared to the Telegram bot.
+REMOVED_TOP_LEVEL_CONFIG_KEYS: tuple[str, ...] = ("defaults", "gated_ops", "project_map", "share")
 REMOVED_USER_POLICY_KEYS: tuple[str, ...] = ("autonomy", "repos")
 
 
@@ -334,9 +329,9 @@ def _reject_unknown_seam_choices(raw_config: dict, config_path: Path) -> None:
 
 def _warn_about_removed_keys(raw_config: dict, config_path: Path) -> None:
     # Keys pan no longer reads. Named (never their values) so a person who set gated_ops or
-    # autonomy learns they enforced nothing, or who set project_map that pan always reads
-    # herdrmap now, and can delete them. PanConfig ignores keys it does not know, so the config
-    # still loads.
+    # autonomy learns they enforced nothing, who set project_map that pan always reads herdrmap
+    # now, or who set share that `pan share` is gone, and can delete them. PanConfig ignores
+    # keys it does not know, so the config still loads.
     removed_keys = [key for key in REMOVED_TOP_LEVEL_CONFIG_KEYS if key in raw_config]
     paths = raw_config.get("paths")
     if isinstance(paths, dict) and "logs" in paths:
@@ -351,8 +346,8 @@ def _warn_about_removed_keys(raw_config: dict, config_path: Path) -> None:
     if removed_keys:
         logger.warning(
             f"config keys {', '.join(removed_keys)} are no longer used and are ignored (gated_ops "
-            f"and autonomy never enforced anything; the project map always comes from herdrmap); "
-            f"they can be deleted: {config_path}"
+            f"and autonomy never enforced anything; the project map always comes from herdrmap; "
+            f"pan share is removed); they can be deleted: {config_path}"
         )
 
 

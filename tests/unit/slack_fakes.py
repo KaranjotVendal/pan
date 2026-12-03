@@ -15,21 +15,18 @@ class StatusPost:
 
 class RecordingSlack:
     # Records every kind of Slack write. `posts` holds plain messages as (channel, thread, text);
-    # status messages posted as blocks are in `status_posts`, edits in `status_updates`,
-    # ephemeral messages in `ephemerals` as (channel, thread, user, text), and new top-level
-    # messages in `new_threads` as (channel, text). `permalinks` holds the links `permalink`
-    # returns, by message ts. Set `update_error`, `post_blocks_error`, `ephemeral_error` or
-    # `new_thread_error` to make that call fail.
+    # status messages posted as blocks are in `status_posts`, edits in `status_updates`, and
+    # ephemeral messages in `ephemerals` as (channel, thread, user, text). `permalinks` holds
+    # the links `permalink` returns, by message ts. Set `update_error`, `post_blocks_error` or
+    # `ephemeral_error` to make that call fail.
     def __init__(self) -> None:
         self.posts: list[tuple[str, str, str]] = []
         self.status_posts: list[StatusPost] = []
         self.status_updates: list[tuple[str, str, list[dict[str, Any]], str]] = []
         self.ephemerals: list[tuple[str, str, str, str]] = []
-        self.new_threads: list[tuple[str, str]] = []
         self.update_error: SlackPostError | None = None
         self.post_blocks_error: SlackPostError | None = None
         self.ephemeral_error: SlackPostError | None = None
-        self.new_thread_error: SlackPostError | None = None
         # Message links by message ts; a ts not listed has no link.
         self.permalinks: dict[str, str] = {}
         self._next_ts = 0
@@ -39,13 +36,6 @@ class RecordingSlack:
 
     def post_message(self, channel: str, thread_ts: str, text: str) -> None:
         self.posts.append((channel, thread_ts, text))
-
-    def post_new_thread(self, channel: str, text: str) -> str:
-        if self.new_thread_error is not None:
-            raise self.new_thread_error
-        self.new_threads.append((channel, text))
-        self._next_ts += 1
-        return f"1700000000.{self._next_ts:06d}"
 
     def post_blocks(
         self, channel: str, thread_ts: str, blocks: list[dict[str, Any]], text: str

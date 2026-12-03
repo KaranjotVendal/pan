@@ -19,14 +19,6 @@ def slack_post(adapter: SlackAdapter, conversation: Conversation, text: str) -> 
     adapter.post_message(channel, conversation.id, to_slack_mrkdwn(text))
 
 
-def slack_post_new_thread(adapter: SlackAdapter, channel: str, text: str) -> Conversation:
-    # A new top-level message in the channel through the same egress (INV-4): converted to
-    # Slack mrkdwn, only its length logged (INV-9). Returns the thread the message starts.
-    logger.info(f"slack-post new thread channel={channel} len={len(text)}")
-    message_ts = adapter.post_new_thread(channel, to_slack_mrkdwn(text))
-    return Conversation.slack(message_ts, channel)
-
-
 def slack_post_parts(adapter: SlackAdapter, conversation: Conversation, text: str) -> None:
     # A long message as several posts in order, each labelled "(k/n)" when there is more
     # than one. Every part still goes through slack_post (INV-4).

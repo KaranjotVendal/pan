@@ -60,7 +60,7 @@ _UNSUPPORTED_KINDS = frozenset(
         TelegramMessageKind.STICKER,
     }
 )
-# Inbox item ids from Telegram, apart from Slack event ids and pan share items.
+# Inbox item ids from Telegram, apart from Slack event ids.
 INBOX_ID_PREFIX = "telegram-"
 # Inbox item ids for a button tap, apart from typed messages' (`telegram-<update id>`).
 CALLBACK_INBOX_ID_PREFIX = f"{INBOX_ID_PREFIX}cb-"

@@ -7,13 +7,12 @@ import pytest
 
 from pan.core.errors import SlackPostError
 from pan.core.models import Conversation, ThreadSource
-from pan.frontend.gateway.slack_post import slack_post, slack_post_new_thread
+from pan.frontend.gateway.slack_post import slack_post
 
 
 class FakeSlackAdapter:
     def __init__(self, *, fail: bool = False) -> None:
         self.calls: list[tuple[str, str, str]] = []
-        self.new_threads: list[tuple[str, str]] = []
         self._fail = fail
 
     def add_reaction(self, channel: str, ts: str, name: str) -> None:  # pragma: no cover
@@ -23,12 +22,6 @@ class FakeSlackAdapter:
         if self._fail:
             raise SlackPostError("boom")
         self.calls.append((channel, thread_ts, text))
-
-    def post_new_thread(self, channel: str, text: str) -> str:
-        if self._fail:
-            raise SlackPostError("boom")
-        self.new_threads.append((channel, text))
-        return "1718000000.000900"
 
     def start(self) -> None:  # pragma: no cover
         raise NotImplementedError
@@ -95,25 +88,3 @@ def test_log_is_value_free(caplog: pytest.LogCaptureFixture) -> None:
         assert secret_body not in message
         assert "thread=1718000000.000200" in message
         assert f"len={len(secret_body)}" in message
-
-
-def test_slack_post_new_thread_converts_to_mrkdwn_and_returns_the_new_thread() -> None:
-    adapter = FakeSlackAdapter()
-
-    conversation = slack_post_new_thread(adapter, "C1", "See **this**")
-
-    assert adapter.new_threads == [("C1", "See *this*")]
-    assert adapter.calls == []
-    assert conversation == Conversation.slack("1718000000.000900", "C1")
-
-
-@pytest.mark.usefixtures("slack_post_logger_capture")
-def test_slack_post_new_thread_logs_only_the_length(caplog: pytest.LogCaptureFixture) -> None:
-    secret_body = "super secret shared link"
-
-    with caplog.at_level(logging.INFO, logger="pan.frontend.gateway.slack_post"):
-        slack_post_new_thread(FakeSlackAdapter(), "C1", secret_body)
-
-    assert caplog.records, "expected a log record"
-    assert all(secret_body not in record.getMessage() for record in caplog.records)
-    assert any(f"len={len(secret_body)}" in record.getMessage() for record in caplog.records)

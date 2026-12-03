@@ -33,9 +33,6 @@ class SlackAdapter(Protocol):
 
     def post_message(self, channel: str, thread_ts: str, text: str) -> None: ...
 
-    # A new top-level message in the channel, which starts a thread; returns its ts.
-    def post_new_thread(self, channel: str, text: str) -> str: ...
-
     # A Block Kit message with its plain-text fallback; returns the posted message's ts.
     def post_blocks(
         self, channel: str, thread_ts: str, blocks: list[dict[str, Any]], text: str
