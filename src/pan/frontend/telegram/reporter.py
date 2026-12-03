@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import assert_never
 
-from pan.core.errors import TelegramPostError
+from pan.core.errors import TelegramFormatError, TelegramPostError
 from pan.core.events import (
     AnswerReady,
     Event,
@@ -20,6 +20,7 @@ from pan.core.models import Conversation, TelegramKeyboard
 from pan.core.seams import Clock, ReplyIndex, TelegramAdapter
 from pan.frontend.slack_format import redact_paths
 from pan.frontend.slack_render import LineEvent
+from pan.frontend.telegram.format import formatted_message_parts
 from pan.frontend.telegram.render import (
     DONE_TOPIC_FALLBACK_NAME,
     DONE_TOPIC_PREFIX,
@@ -29,6 +30,7 @@ from pan.frontend.telegram.render import (
     private_details_message_text,
     screen_message_text,
     sessions_message_text,
+    split_for_telegram,
     status_message_text,
 )
 from pan.utils.config import TELEGRAM_TOPIC_NAME_MAX_LENGTH
@@ -67,7 +69,8 @@ def _message_id(text: str, conversation: Conversation) -> int:
 
 class TelegramReporter:
     # The Reporter (core.seams) for a Telegram chat: each event rendered as plain text
-    # (frontend.telegram.render) and sent through the TelegramAdapter as a reply to the
+    # (frontend.telegram.render), a session's answer as Telegram HTML (frontend.telegram.format),
+    # and sent through the TelegramAdapter as a reply to the
     # request's root message (the conversation's id). pan's question (QuestionAsked, and
     # ChoiceUnclear asking again) carries tap-to-answer buttons. The status message is sent once and then
     # edited in place. Every message pan sends is recorded in the reply index, so a reply to it
@@ -92,7 +95,7 @@ class TelegramReporter:
                 keyboard=keyboard_for(event),
             )
         elif isinstance(event, AnswerReady):
-            self._send(conversation, redact_paths(event.text))
+            self._send_answer(conversation, redact_paths(event.text))
         elif isinstance(event, ScreenCaptured):
             self._send(conversation, redact_paths(screen_message_text(event.text)))
         elif isinstance(event, PrivateDetails):
@@ -150,19 +153,50 @@ class TelegramReporter:
             f"buttons={len(keyboard.buttons) if keyboard is not None else 0}"
         )
 
+    def _send_answer(self, conversation: Conversation, text: str) -> None:
+        # A session's answer, formatted. A part Telegram refuses as formatted is sent again as
+        # plain text (its own Markdown, split if longer as plain) and the next part still goes
+        # formatted, so an answer is never lost. An answer with nothing to show goes plain.
+        parts = formatted_message_parts(text)
+        if not parts:
+            self._send(conversation, text)
+            return
+        plain_resends = 0
+        for part in parts:
+            try:
+                self._send_one(conversation, part.html, html=True)
+            except TelegramFormatError as e:
+                plain_resends += 1
+                logger.warning(
+                    f"telegram refused a formatted part, resending it plain "
+                    f"conversation={conversation.key}: {e}"
+                )
+                for piece in split_for_telegram(part.plain):
+                    if piece.strip():
+                        self._send_one(conversation, piece)
+        logger.info(
+            f"telegram sent answer conversation={conversation.key} len={len(text)} "
+            f"parts={len(parts)} plain_resends={plain_resends}"
+        )
+
     def _send_one(
-        self, conversation: Conversation, text: str, *, keyboard: TelegramKeyboard | None = None
+        self,
+        conversation: Conversation,
+        text: str,
+        *,
+        keyboard: TelegramKeyboard | None = None,
+        html: bool = False,
     ) -> int:
         chat_id = conversation.telegram_chat_id()
         thread_id = conversation.telegram_topic_id()
         if thread_id is not None:
             message_id = self._adapter.send_message(
-                chat_id, text, thread_id=thread_id, keyboard=keyboard
+                chat_id, text, thread_id=thread_id, keyboard=keyboard, html=html
             )
         else:
             root_message_id = _message_id(conversation.id, conversation)
             message_id = self._adapter.send_message(
-                chat_id, text, reply_to=root_message_id, keyboard=keyboard
+                chat_id, text, reply_to=root_message_id, keyboard=keyboard, html=html
             )
         try:
             self._reply_index.record(

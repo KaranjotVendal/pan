@@ -137,32 +137,40 @@ def _render_table(rows: list[list[str]]) -> str:
     return "\n".join(rendered_lines)
 
 
+def table_end(lines: list[str], index: int) -> int | None:
+    # Where the GFM table starting at lines[index] ends (the index after its last row), or None
+    # when no table starts there. A GFM table requires the delimiter row to have the SAME number
+    # of cells as the header — otherwise a prose line with a pipe followed by a `---` section
+    # divider (single cell) would be mis-detected as a table. The pipe check is first so
+    # _split_row only runs on candidate rows.
+    header_line = lines[index]
+    is_table_header = (
+        _is_pipe_row(header_line)
+        and index + 1 < len(lines)
+        and _is_delimiter_row(lines[index + 1])
+        and len(_split_row(lines[index + 1])) == len(_split_row(header_line))
+    )
+    if not is_table_header:
+        return None
+    body_end = index + 2
+    while body_end < len(lines) and _is_pipe_row(lines[body_end]):
+        body_end += 1
+    return body_end
+
+
 def _convert_tables(text: str, stash: Callable[[str], str]) -> str:
     lines = text.split("\n")
     output_lines: list[str] = []
     index = 0
     while index < len(lines):
-        header_line = lines[index]
-        # A GFM table requires the delimiter row to have the SAME number of cells as the
-        # header — otherwise a prose line with a pipe followed by a `---` section divider
-        # (single cell) would be mis-detected as a table, fencing the prose and dropping
-        # the divider. The pipe check is first so _split_row only runs on candidate rows.
-        is_table_header = (
-            _is_pipe_row(header_line)
-            and index + 1 < len(lines)
-            and _is_delimiter_row(lines[index + 1])
-            and len(_split_row(lines[index + 1])) == len(_split_row(header_line))
-        )
-        if is_table_header:
-            body_end = index + 2
-            while body_end < len(lines) and _is_pipe_row(lines[body_end]):
-                body_end += 1
-            row_lines = [header_line, *lines[index + 2 : body_end]]
+        body_end = table_end(lines, index)
+        if body_end is not None:
+            row_lines = [lines[index], *lines[index + 2 : body_end]]
             rendered = _render_table([_split_row(line) for line in row_lines])
             output_lines.append(stash(f"```\n{rendered}\n```"))
             index = body_end
         else:
-            output_lines.append(header_line)
+            output_lines.append(lines[index])
             index += 1
     return "\n".join(output_lines)
 

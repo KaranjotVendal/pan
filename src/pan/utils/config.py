@@ -169,6 +169,11 @@ SLACK_MESSAGE_PART_MAX_LENGTH = 3500
 # parts of at most TELEGRAM_MESSAGE_PART_MAX_LENGTH, leaving room for the "(k/n)" label.
 TELEGRAM_MESSAGE_MAX_LENGTH = 4096
 TELEGRAM_MESSAGE_PART_MAX_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH - 16
+# A session's answer goes to Telegram as HTML (parse mode HTML, frontend/telegram/format.py). A
+# quote of more lines than this is sent as an expandable quote, shown folded. The placeholder
+# stands in for an already converted piece of a line while the rest is converted.
+TELEGRAM_QUOTE_EXPANDABLE_AFTER_LINES = 12
+TELEGRAM_HTML_PLACEHOLDER_TEMPLATE = "\x00TG{index}\x00"
 # Telegram rejects a thread (topic) name longer than this many characters.
 TELEGRAM_TOPIC_NAME_MAX_LENGTH = 128
 # When Telegram's flood control asks pan to wait, a send waits once if the wait is at most this

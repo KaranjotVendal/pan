@@ -12,6 +12,7 @@ from pan.core.errors import (
     SlackPostError,
     SpawnError,
     TargetBlockedError,
+    TelegramFormatError,
     TelegramPostError,
     TerminalGoneError,
     TerminalHostError,
@@ -56,3 +57,7 @@ def test_terminal_host_failure_kinds_subclass_terminal_host_error(
 def test_each_reporters_failure_is_a_report_error(exception_class: type[PanError]) -> None:
     assert issubclass(exception_class, ReportError)
     assert issubclass(ReportError, PanError)
+
+
+def test_a_refused_telegram_format_is_a_telegram_post_error() -> None:
+    assert issubclass(TelegramFormatError, TelegramPostError)

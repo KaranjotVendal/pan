@@ -57,11 +57,12 @@ class SlackAdapter(Protocol):
 
 class TelegramAdapter(Protocol):
     # The Telegram Bot API, as pan uses it (frontend.telegram.adapter is the only Bot API user).
-    # Plain text only (no parse mode). Failures raise TelegramPostError.
+    # Plain text (no parse mode) unless a send says html. Failures raise TelegramPostError.
 
     # Send `text` to the chat, as a reply to `reply_to` when given (sent anyway if that message
     # is gone), into the thread `thread_id` when given, with `keyboard`'s buttons under it when
-    # given; returns the sent message's id.
+    # given; returns the sent message's id. With `html`, `text` is Telegram HTML (parse mode
+    # HTML), and Telegram refusing its markup raises TelegramFormatError.
     def send_message(
         self,
         chat_id: int,
@@ -70,6 +71,7 @@ class TelegramAdapter(Protocol):
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
         thread_id: int | None = None,
+        html: bool = False,
     ) -> int: ...
 
     # Whether the bot's Threaded Mode is on (getMe's has_topics_enabled): each new chat the
