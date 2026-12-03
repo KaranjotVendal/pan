@@ -141,6 +141,9 @@ ATTACHMENT_FILE_NAME_MAX_LENGTH = 100
 # The largest file pan downloads from Telegram (the Bot API's own getFile limit).
 TELEGRAM_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
 REPLY_INDEX_MAX_ENTRIES = 5000
+# The names of the chat's threads (Telegram topics), kept next to the reply index so `done` can
+# rename a thread "Done: <its name>"; only the newest this many are kept.
+TOPIC_NAMES_MAX_ENTRIES = 1000
 
 # `pan share` (a link shared from the person's phone over SSH) reads at most this many bytes of
 # stdin; more is refused. The link and the note are each at most the given number of characters.
@@ -166,6 +169,8 @@ SLACK_MESSAGE_PART_MAX_LENGTH = 3500
 # parts of at most TELEGRAM_MESSAGE_PART_MAX_LENGTH, leaving room for the "(k/n)" label.
 TELEGRAM_MESSAGE_MAX_LENGTH = 4096
 TELEGRAM_MESSAGE_PART_MAX_LENGTH = TELEGRAM_MESSAGE_MAX_LENGTH - 16
+# Telegram rejects a thread (topic) name longer than this many characters.
+TELEGRAM_TOPIC_NAME_MAX_LENGTH = 128
 # When Telegram's flood control asks pan to wait, a send waits once if the wait is at most this
 # many seconds, then tries again; a longer wait fails the send.
 TELEGRAM_RETRY_AFTER_MAX_SECONDS = 5.0

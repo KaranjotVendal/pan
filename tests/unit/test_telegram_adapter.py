@@ -17,6 +17,7 @@ from telegram import (
     CallbackQuery,
     Chat,
     Document,
+    ForumTopicCreated,
     InaccessibleMessage,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -83,6 +84,10 @@ def _ptb_message(**fields: Any) -> Message:
         ({"video_note": object()}, TelegramMessageKind.VIDEO),
         ({"sticker": object()}, TelegramMessageKind.STICKER),
         ({"location": object()}, TelegramMessageKind.OTHER),
+        (
+            {"forum_topic_created": ForumTopicCreated(name="Fix it", icon_color=7322096)},
+            TelegramMessageKind.TOPIC_CREATED,
+        ),
         ({}, TelegramMessageKind.OTHER),
     ],
     ids=[
@@ -96,6 +101,7 @@ def _ptb_message(**fields: Any) -> Message:
         "video-note",
         "sticker",
         "location",
+        "topic-created",
         "service-message",
     ],
 )
@@ -150,8 +156,38 @@ def test_message_kind_decides_what_a_message_is(
                 text="Working",
             ),
         ),
+        (
+            _ptb_message(text="check", message_thread_id=57, is_topic_message=True),
+            IncomingTelegramMessage(
+                update_id=7,
+                message_id=100,
+                chat_id=1234,
+                chat_type="private",
+                sender_id=1234,
+                kind=TelegramMessageKind.TEXT,
+                text="check",
+                thread_id=57,
+            ),
+        ),
+        (
+            _ptb_message(
+                message_thread_id=57,
+                is_topic_message=True,
+                forum_topic_created=ForumTopicCreated(name="Fix it", icon_color=7322096),
+            ),
+            IncomingTelegramMessage(
+                update_id=7,
+                message_id=100,
+                chat_id=1234,
+                chat_type="private",
+                sender_id=1234,
+                kind=TelegramMessageKind.TOPIC_CREATED,
+                thread_id=57,
+                topic_name="Fix it",
+            ),
+        ),
     ],
-    ids=["new-message", "reply", "pans-own"],
+    ids=["new-message", "reply", "pans-own", "in-a-topic", "topic-created"],
 )
 def test_incoming_message_carries_what_the_gateway_needs(
     message: Message, expected: IncomingTelegramMessage
@@ -251,6 +287,7 @@ class _FakeBot:
         self._calls = calls
         self._errors = errors
         self.download_error: Exception | None = None
+        self.topics: bool | None = None
 
     async def __aenter__(self) -> Self:
         return self
@@ -285,6 +322,14 @@ class _FakeBot:
 
     async def set_chat_menu_button(self, **arguments: Any) -> bool:
         self._call("set_chat_menu_button", arguments)
+        return True
+
+    async def get_me(self) -> User:
+        self._call("get_me", {})
+        return User(id=4321, first_name="pan", is_bot=True, has_topics_enabled=self.topics)
+
+    async def edit_forum_topic(self, **arguments: Any) -> bool:
+        self._call("edit_forum_topic", arguments)
         return True
 
     async def get_file(self, file_id: str) -> _FakeFile:
@@ -352,6 +397,78 @@ def test_send_message_with_a_keyboard_puts_its_buttons_under_the_message() -> No
             ]
         ]
     )
+
+
+def test_send_message_in_a_thread_sends_it_into_that_thread() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.send_message(1234, "Working", thread_id=57)
+
+    ((_name, arguments),) = calls
+    assert arguments["message_thread_id"] == 57
+    assert arguments["reply_parameters"] is None
+
+
+def test_send_message_outside_a_thread_names_no_thread() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.send_message(1234, "Working", reply_to=100)
+
+    ((_name, arguments),) = calls
+    assert arguments["message_thread_id"] is None
+
+
+@pytest.mark.parametrize(
+    "has_topics_enabled, expected", [(True, True), (False, False), (None, False)]
+)
+def test_topics_enabled_reads_the_bots_threaded_mode(
+    has_topics_enabled: bool | None, expected: bool
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    bot = _FakeBot(_FAKE_TOKEN, calls, [])
+    bot.topics = has_topics_enabled
+    adapter = BotApiTelegramAdapter(
+        TelegramCredentials(bot_token=SecretStr(_FAKE_TOKEN)), bot_factory=lambda _token: bot
+    )
+
+    assert adapter.topics_enabled() is expected
+    assert calls == [("get_me", {})]
+
+
+def test_a_failed_topic_mode_read_names_only_its_error_type() -> None:
+    adapter, _calls, _sleeps = _adapter([NetworkError(f"failed with {_FAKE_TOKEN}")])
+
+    with pytest.raises(TelegramPostError) as raised:
+        adapter.topics_enabled()
+
+    assert str(raised.value) == "topic mode failed: NetworkError"
+
+
+def test_rename_topic_edits_the_threads_name() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.rename_topic(1234, 57, "Done: Fix it")
+
+    assert calls == [
+        ("edit_forum_topic", {"chat_id": 1234, "message_thread_id": 57, "name": "Done: Fix it"})
+    ]
+
+
+def test_a_rename_that_changes_nothing_counts_as_done() -> None:
+    adapter, calls, _sleeps = _adapter([BadRequest("Topic_not_modified")])
+
+    adapter.rename_topic(1234, 57, "Done: Fix it")
+
+    assert [name for name, _arguments in calls] == ["edit_forum_topic"]
+
+
+def test_a_failed_rename_names_only_its_error_type() -> None:
+    adapter, _calls, _sleeps = _adapter([BadRequest("Topic_id_invalid")])
+
+    with pytest.raises(TelegramPostError) as raised:
+        adapter.rename_topic(1234, 57, "Done: Fix it")
+
+    assert str(raised.value) == "rename failed: BadRequest"
 
 
 def test_send_message_without_a_keyboard_sends_no_buttons() -> None:

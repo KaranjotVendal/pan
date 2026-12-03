@@ -51,8 +51,9 @@ _EYES = "\N{EYES}"
 # getFile's answer for a file over the Bot API's download limit (its size was not declared).
 _FILE_TOO_BIG = "file is too big"
 # Telegram's answer to an edit that would change nothing (the status message already says it,
-# or the buttons are already gone).
+# or the buttons are already gone), and to a thread renamed to the name it has.
 _NOT_MODIFIED = "message is not modified"
+_TOPIC_NOT_MODIFIED = "topic_not_modified"
 # Bot API request URLs carry the bot token, and httpx logs each request at INFO; these
 # libraries' loggers are kept at WARNING so no URL is ever logged.
 _TOKEN_LEAKING_LOGGERS = ("httpx", "telegram")
@@ -104,8 +105,9 @@ def quiet_vendor_loggers(token: str | None = None) -> None:
 
 class TelegramMessageKind(StrEnum):
     # What a message holds, decided by message_kind alone. TEXT, PHOTO and DOCUMENT reach pan;
-    # VOICE, AUDIO, VIDEO and STICKER get one reply saying they are not supported yet, and
-    # OTHER (a location, a poll, a service message) is dropped.
+    # VOICE, AUDIO, VIDEO and STICKER get one reply saying they are not supported yet;
+    # TOPIC_CREATED (a new thread of the chat, Threaded Mode) only names its thread; OTHER (a
+    # location, a poll, any other service message) is dropped.
     TEXT = "text"
     PHOTO = "photo"
     DOCUMENT = "document"
@@ -113,6 +115,7 @@ class TelegramMessageKind(StrEnum):
     AUDIO = "audio"
     VIDEO = "video"
     STICKER = "sticker"
+    TOPIC_CREATED = "topic_created"
     OTHER = "other"
 
 
@@ -129,6 +132,8 @@ class IncomingTelegramMessage(BaseModel, frozen=True):
     # One message the gateway was sent, with no vendor type left in it. `sender_id` is None for
     # a message with no sender (a channel post); `sender_is_pan` marks pan's own bot, and
     # `bot_username` is that bot's username (a person may type "@<it>" before a request).
+    # `thread_id` is the thread of the chat the message is in (Threaded Mode), and
+    # `topic_name` the new thread's name on a TOPIC_CREATED message.
     update_id: int
     message_id: int
     chat_id: int
@@ -142,6 +147,8 @@ class IncomingTelegramMessage(BaseModel, frozen=True):
     bot_username: str | None = None
     caption: str | None = None
     attachment: IncomingAttachment | None = None
+    thread_id: int | None = None
+    topic_name: str | None = None
 
 
 def message_kind(message: Message) -> TelegramMessageKind:
@@ -160,6 +167,8 @@ def message_kind(message: Message) -> TelegramMessageKind:
         return TelegramMessageKind.VIDEO
     if message.sticker:
         return TelegramMessageKind.STICKER
+    if message.forum_topic_created is not None:
+        return TelegramMessageKind.TOPIC_CREATED
     return TelegramMessageKind.OTHER
 
 
@@ -193,6 +202,7 @@ def incoming_message(
         return None
     sender = message.from_user
     replied_to = message.reply_to_message
+    topic_created = message.forum_topic_created
     return IncomingTelegramMessage(
         update_id=update.update_id,
         message_id=message.message_id,
@@ -207,6 +217,8 @@ def incoming_message(
         bot_username=own_bot_username,
         caption=message.caption,
         attachment=incoming_attachment(message),
+        thread_id=message.message_thread_id,
+        topic_name=topic_created.name if topic_created is not None else None,
     )
 
 
@@ -357,6 +369,7 @@ class BotApiTelegramAdapter:
         *,
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
+        thread_id: int | None = None,
     ) -> int:
         reply_parameters = (
             ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
@@ -371,10 +384,28 @@ class BotApiTelegramAdapter:
                 text=text,
                 reply_parameters=reply_parameters,
                 reply_markup=reply_markup,
+                message_thread_id=thread_id,
             )
             return sent.message_id
 
         return self._call("send", send)
+
+    def topics_enabled(self) -> bool:
+        async def read_me(bot: Bot) -> bool:
+            me = await bot.get_me()
+            return bool(me.has_topics_enabled)
+
+        return self._call("topic mode", read_me)
+
+    def rename_topic(self, chat_id: int, thread_id: int, name: str) -> None:
+        async def rename(bot: Bot) -> None:
+            try:
+                await bot.edit_forum_topic(chat_id=chat_id, message_thread_id=thread_id, name=name)
+            except BadRequest as e:
+                if _TOPIC_NOT_MODIFIED not in str(e).lower():
+                    raise
+
+        self._call("rename", rename)
 
     def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         async def edit(bot: Bot) -> None:

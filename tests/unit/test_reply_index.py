@@ -222,3 +222,103 @@ def test_the_latest_pointer_is_written_before_the_index(
     assert "200" in (tmp_path / "reply_index_latest.json").read_text()
     # The index never got the request, so it is not anyone's latest: the next message starts one.
     assert index.latest_root(ThreadSource.TELEGRAM, _PLACE) is None
+
+
+_TOPIC = Conversation.telegram_topic(57, 4242)
+
+
+def test_a_topic_request_opens_with_the_persons_first_message_in_it(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    assert not index.topic_request_open(_TOPIC)
+
+    index.record(_TOPIC, "101", sent_by_pan=False, now=_NOW)
+
+    assert index.topic_request_open(_TOPIC)
+    assert _index(tmp_path).topic_request_open(_TOPIC)
+    assert not index.topic_request_open(Conversation.telegram_topic(58, 4242))
+
+
+def test_pan_sending_in_a_topic_does_not_open_its_request(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+
+    index.record(_TOPIC, "500", sent_by_pan=True, now=_NOW)
+
+    assert not index.topic_request_open(_TOPIC)
+
+
+def test_a_topic_request_never_becomes_the_chats_latest_request(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    index.record(Conversation.telegram("100", 4242), "100", sent_by_pan=False, now=_NOW)
+
+    index.record(_TOPIC, "101", sent_by_pan=False, now=_NOW)
+
+    assert index.latest_root(ThreadSource.TELEGRAM, _PLACE) == "100"
+
+
+def test_a_topic_request_ended_by_done_opens_again_with_the_next_message(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    index.record(_TOPIC, "101", sent_by_pan=False, now=_NOW)
+
+    index.forget_latest(_TOPIC)
+
+    assert not index.topic_request_open(_TOPIC)
+    index.record(_TOPIC, "130", sent_by_pan=False, now=_NOW)
+    assert index.topic_request_open(_TOPIC)
+
+
+def test_forgetting_a_topic_request_leaves_the_chats_latest_request(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    index.record(Conversation.telegram("100", 4242), "100", sent_by_pan=False, now=_NOW)
+    index.record(_TOPIC, "101", sent_by_pan=False, now=_NOW)
+
+    index.forget_latest(_TOPIC)
+
+    assert index.latest_root(ThreadSource.TELEGRAM, _PLACE) == "100"
+
+
+def test_a_topic_request_past_retention_is_no_longer_open(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    index.record(_TOPIC, "101", sent_by_pan=False, now=_NOW)
+    index.record(
+        Conversation.telegram("300", 9999), "300", sent_by_pan=False, now=_NOW + timedelta(days=31)
+    )
+
+    assert not index.topic_request_open(_TOPIC)
+
+
+def test_a_root_message_request_is_never_an_open_topic(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+    index.record(_CHAT, "100", sent_by_pan=False, now=_NOW)
+
+    assert not index.topic_request_open(_CHAT)
+
+
+def test_a_topics_name_is_kept_for_its_conversation(tmp_path: Path) -> None:
+    index = _index(tmp_path)
+
+    index.record_topic_name(_TOPIC, "Fix the export")
+
+    assert _index(tmp_path).topic_name(_TOPIC) == "Fix the export"
+    assert index.topic_name(Conversation.telegram_topic(58, 4242)) is None
+    assert index.topic_name(Conversation.telegram_topic(57, 9999)) is None
+
+
+def test_only_the_newest_topic_names_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pan.data.reply_index.TOPIC_NAMES_MAX_ENTRIES", 2)
+    index = _index(tmp_path)
+    for thread_id in (1, 2, 3):
+        index.record_topic_name(Conversation.telegram_topic(thread_id, 4242), f"topic {thread_id}")
+
+    assert [
+        index.topic_name(Conversation.telegram_topic(thread_id, 4242)) for thread_id in (1, 2, 3)
+    ] == [None, "topic 2", "topic 3"]
+
+
+@pytest.mark.parametrize("contents", ["not json", '["a list"]', '{"telegram|tg:4242|topic-57": 7}'])
+def test_unreadable_topic_names_read_as_none(tmp_path: Path, contents: str) -> None:
+    index = _index(tmp_path)
+    (tmp_path / "reply_index_topics.json").write_text(contents)
+
+    assert index.topic_name(_TOPIC) is None

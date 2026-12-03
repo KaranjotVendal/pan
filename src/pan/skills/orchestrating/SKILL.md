@@ -31,7 +31,9 @@ Drains the inbox exactly once and prints a list (empty: stop). Handle the entrie
   In Telegram a plain message continues the person's latest request (`is_thread_reply` true, so
   "yes", "check" and "done" reach it as in a thread), `new: <text>` starts a new request (read it
   as Slack's `@pan new:`), and a swipe-reply reaches an older request. After `done`, the person's
-  next message starts a new request. A photo or file arrives as
+  next message starts a new request. When `thread_ts` is `topic-<n>` the request is a thread of
+  the chat: every message in that thread belongs to it, as in a Slack thread (`new:` there reads
+  as Slack's `@pan new:` in a thread). A photo or file arrives as
   the caption followed by `Attached file: <path>` lines: pass those lines on in the brief or task
   as they are, so the session can open the files.
 - `text`: what the person typed, with the `@pan` mention, a trailing client signature and phone

@@ -220,8 +220,34 @@ owner, in their private chat with pan's bot.
   private details and the sessions list: the chat is already private to you. A private chat has
   no message links, so the sessions list has none.
 
+### One thread per request (Threaded Mode)
+
+Optional. In @BotFather, open your bot, then Bot Settings, and turn on Threaded Mode (let users
+create threads). Restart the Telegram gateway (`pan service install`, or let launchd restart it);
+it reads the setting once at start (getMe's `has_topics_enabled`) and logs whether topics are on.
+With it off, or when the setting cannot be read, everything above holds unchanged.
+
+With Threaded Mode on, Telegram opens a new thread for each new chat you start with the bot, and
+pan treats each thread as one request:
+
+- Your first message in a thread starts the request; every later message there continues it,
+  whether plain, a swipe-reply, a photo or file with a caption, or a menu command. The "latest
+  request" rule and `new:` are not used inside a thread: `new: ...` there reaches pan as typed.
+  Start a new chat (a new thread) for a new request.
+- pan sends everything for that request (status, answers, questions with their buttons, and the
+  gateway's own replies such as help) into the thread; the status message is still edited in
+  place.
+- Telegram's "thread created" message is not a request: pan only remembers the thread's name.
+- `done` closes the request as before and renames the thread "Done: <its name>" (or "Done: pan
+  request" when pan never saw the name), cut to Telegram's 128 characters; a failed rename is only
+  logged. A later message in the same thread starts a new request there.
+- A message outside any thread (an older client, or one from before Threaded Mode was on) is
+  handled as above, without threads.
+
 The orchestrator passes the chat as `--channel tg:<chat id>` to the same commands it uses for Slack;
-`tg:` is how pan tells a Telegram chat from a Slack channel. Bot API request URLs, file download
+`tg:` is how pan tells a Telegram chat from a Slack channel. A request that is a thread has the
+id `topic-<thread id>` (`--thread topic-<thread id>`); any other request the id of its first
+message. Bot API request URLs, file download
 URLs included, carry the token, so pan keeps the `httpx` and `telegram` loggers at WARNING, cuts
 the token out of anything they print, and logs only an error's type; a rejected token stops the
 gateway with exit 44 and "polling failed: InvalidToken". Attachments are logged by kind and size

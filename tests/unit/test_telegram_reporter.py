@@ -24,6 +24,7 @@ from pan.core.events import (
     PrivateDetails,
     QuestionAsked,
     ScreenCaptured,
+    SessionClosed,
     SessionNotice,
     SessionNoticeReason,
     SessionsListed,
@@ -454,3 +455,124 @@ def test_a_reply_index_that_cannot_be_written_does_not_fail_the_send() -> None:
     reporter.report(_CONVERSATION, ThreadNotice(reason=ThreadNoticeReason.NOT_SENT))
 
     assert adapter.texts() == ["Not sent."]
+
+
+# Topics: a request that is a thread of the chat (Threaded Mode on).
+
+_THREAD = 57
+_TOPIC = Conversation.telegram_topic(_THREAD, OWNER_CHAT_ID)
+
+
+@pytest.mark.parametrize(
+    "event, expected_keyboard",
+    [
+        (AnswerReady(text="done"), None),
+        (QuestionAsked(candidate_labels=["pan-a"]), _YES_NO),
+        (ThreadNotice(reason=ThreadNoticeReason.NOT_SENT), None),
+        (_status(), None),
+    ],
+    ids=["answer", "question-with-buttons", "notice", "new-status"],
+)
+def test_everything_for_a_topic_request_is_sent_into_its_thread(
+    event: Event, expected_keyboard: TelegramKeyboard | None
+) -> None:
+    reporter, adapter, reply_index = _reporter()
+
+    reporter.report(_TOPIC, event)
+
+    ((sent,),) = [adapter.sent]
+    assert (sent.chat_id, sent.thread_id, sent.reply_to) == (OWNER_CHAT_ID, _THREAD, None)
+    assert sent.keyboard == expected_keyboard
+    # Recorded under the topic's request, so a reply or tap on it finds that request.
+    assert reply_index.roots() == {"500": _TOPIC.id}
+
+
+def test_a_topic_requests_status_is_edited_in_place() -> None:
+    reporter, adapter, _reply_index = _reporter()
+
+    returned = reporter.report(_TOPIC, _status(status_message_id="321"))
+
+    assert returned is None
+    assert [(chat_id, message_id) for chat_id, message_id, _text in adapter.edits] == [
+        (OWNER_CHAT_ID, 321)
+    ]
+    assert adapter.sent == []
+
+
+def test_a_root_message_request_is_sent_into_no_thread() -> None:
+    reporter, adapter, _reply_index = _reporter()
+
+    reporter.report(_CONVERSATION, AnswerReady(text="done"))
+
+    assert [(sent.reply_to, sent.thread_id) for sent in adapter.sent] == [(_ROOT, None)]
+
+
+_DONE_EVENTS = [
+    SessionClosed(
+        session_name="pan-atlas-export", worktree_removed=True, branch_deleted=True, repo_known=True
+    ),
+    ThreadNotice(reason=ThreadNoticeReason.NO_SESSION),
+    SessionNotice(reason=SessionNoticeReason.DESK_SESSION_UNTIED, session_name="desk"),
+]
+_DONE_IDS = ["session-closed", "no-session", "desk-session-untied"]
+
+
+@pytest.mark.parametrize("event", _DONE_EVENTS, ids=_DONE_IDS)
+def test_done_renames_a_topic_requests_thread_after_its_name(event: Event) -> None:
+    reply_index = MemoryReplyIndex()
+    reply_index.record_topic_name(_TOPIC, "Fix the export")
+    reporter, adapter, _reply_index = _reporter(reply_index=reply_index)
+
+    reporter.report(_TOPIC, event)
+
+    assert len(adapter.sent) == 1
+    assert adapter.renamed_topics == [(OWNER_CHAT_ID, _THREAD, "Done: Fix the export")]
+
+
+@pytest.mark.parametrize(
+    "recorded_name, expected_name",
+    [
+        (None, "Done: pan request"),
+        ("x" * 200, ("Done: " + "x" * 200)[:128]),
+    ],
+    ids=["name-unknown", "long-name-cut-to-128"],
+)
+def test_a_done_topics_new_name_has_a_fallback_and_a_limit(
+    recorded_name: str | None, expected_name: str
+) -> None:
+    reply_index = MemoryReplyIndex()
+    if recorded_name is not None:
+        reply_index.record_topic_name(_TOPIC, recorded_name)
+    reporter, adapter, _reply_index = _reporter(reply_index=reply_index)
+
+    reporter.report(_TOPIC, _DONE_EVENTS[0])
+
+    ((_chat_id, _thread_id, name),) = adapter.renamed_topics
+    assert name == expected_name
+    assert len(name) <= 128
+
+
+def test_a_failed_rename_is_only_logged() -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.rename_error = TelegramPostError("rename failed: BadRequest")
+    reporter, adapter, _reply_index = _reporter(adapter)
+
+    assert reporter.report(_TOPIC, _DONE_EVENTS[0]) is None
+    assert len(adapter.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "conversation, event",
+    [
+        (_CONVERSATION, _DONE_EVENTS[0]),
+        (_TOPIC, WorkKept(session_name="pan-a", uncommitted_files=2, unpushed_commits=0)),
+        (_TOPIC, AnswerReady(text="done")),
+    ],
+    ids=["root-message-request-closed", "work-kept", "answer"],
+)
+def test_nothing_else_renames_a_thread(conversation: Conversation, event: Event) -> None:
+    reporter, adapter, _reply_index = _reporter()
+
+    reporter.report(conversation, event)
+
+    assert adapter.renamed_topics == []

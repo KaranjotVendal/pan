@@ -893,3 +893,217 @@ def test_a_tap_whose_item_cannot_be_written_can_be_tapped_again() -> None:
     assert adapter.answers == [("cb-1", None), ("cb-2", None)]
     assert [item.id for item in inbox.items] == ["telegram-cb-9101"]
     assert len(adapter.edits) == 1
+
+
+# Topics: the bot's Threaded Mode on, so each request is a thread of the private chat.
+
+_THREAD = 57
+_TOPIC = Conversation.telegram_topic(_THREAD, OWNER_CHAT_ID)
+
+
+def _topic_gateway(
+    reply_index: MemoryReplyIndex | None = None,
+    attachments: MemoryAttachmentStore | None = None,
+    confirmations: MemoryPendingConfirmations | None = None,
+) -> tuple[TelegramGateway, FakeTelegramAdapter, _RecordingInbox, MemoryReplyIndex]:
+    adapter = FakeTelegramAdapter()
+    adapter.topics = True
+    gateway, adapter, inbox, reply_index = _gateway(
+        reply_index, adapter=adapter, attachments=attachments, confirmations=confirmations
+    )
+    gateway.read_topic_mode()
+    return gateway, adapter, inbox, reply_index
+
+
+@pytest.mark.parametrize(
+    "topics, topics_error, expected_conversation",
+    [
+        (True, None, _TOPIC),
+        (False, None, Conversation.telegram("100", OWNER_CHAT_ID)),
+        (
+            True,
+            TelegramPostError("topic mode failed: NetworkError"),
+            Conversation.telegram("100", OWNER_CHAT_ID),
+        ),
+    ],
+    ids=["topics-on", "topics-off", "unreadable-means-off"],
+)
+def test_a_message_in_a_thread_is_its_topics_request_only_with_topics_on(
+    topics: bool, topics_error: TelegramPostError | None, expected_conversation: Conversation
+) -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.topics = topics
+    adapter.topics_error = topics_error
+    gateway, adapter, inbox, _reply_index = _gateway(adapter=adapter)
+
+    gateway.read_topic_mode()
+    gateway.handle_message(_message(thread_id=_THREAD))
+
+    (item,) = inbox.items
+    assert item.conversation == expected_conversation
+    assert not item.is_thread_reply
+
+
+@pytest.mark.parametrize(
+    "follow_up",
+    [
+        _message(update_id=9002, message_id=130, text="also the csv"),
+        _message(update_id=9002, message_id=130, text="check", reply_to_message_id=_STATUS_MESSAGE),
+        _message(update_id=9002, message_id=130, text="and this", reply_to_message_id=77),
+        _message(update_id=9002, message_id=130, text="new: something else"),
+        _message(update_id=9002, message_id=130, text="/check"),
+    ],
+    ids=["plain", "swipe-reply-to-pan", "reply-to-unknown", "new-is-passed-on", "menu-command"],
+)
+def test_every_later_message_in_a_thread_continues_its_request(
+    follow_up: IncomingTelegramMessage,
+) -> None:
+    gateway, _adapter, inbox, reply_index = _topic_gateway()
+
+    gateway.handle_message(_message(thread_id=_THREAD))
+    gateway.handle_message(follow_up.model_copy(update={"thread_id": _THREAD}))
+
+    first, later = inbox.items
+    assert (first.conversation, first.is_thread_reply) == (_TOPIC, False)
+    assert (later.conversation, later.is_thread_reply) == (_TOPIC, True)
+    expected_text = "check" if follow_up.text == "/check" else follow_up.text
+    assert later.raw_text == expected_text
+    assert reply_index.roots()["130"] == _TOPIC.id
+    # The chat's latest request pointer is not used with topics.
+    assert reply_index.latest == {}
+
+
+def test_a_message_with_no_thread_is_handled_as_before_with_topics_on() -> None:
+    gateway, _adapter, inbox, _reply_index = _topic_gateway(_index_with_a_request())
+
+    gateway.handle_message(_message(message_id=130, text="also the csv"))
+
+    (item,) = inbox.items
+    assert item.conversation == Conversation.telegram("100", OWNER_CHAT_ID)
+    assert item.is_thread_reply
+
+
+def test_a_thread_whose_request_is_done_starts_a_new_one_in_the_same_conversation() -> None:
+    gateway, _adapter, inbox, reply_index = _topic_gateway()
+    gateway.handle_message(_message(thread_id=_THREAD))
+
+    reply_index.forget_latest(_TOPIC)
+    gateway.handle_message(
+        _message(update_id=9002, message_id=130, text="now the docs", thread_id=_THREAD)
+    )
+
+    later = inbox.items[-1]
+    assert (later.conversation, later.is_thread_reply) == (_TOPIC, False)
+
+
+def test_an_attachment_in_a_thread_belongs_to_its_topics_request() -> None:
+    attachments = MemoryAttachmentStore()
+    gateway, _adapter, inbox, _reply_index = _topic_gateway(attachments=attachments)
+
+    gateway.handle_message(_attachment_message(thread_id=_THREAD))
+
+    (item,) = inbox.items
+    assert (item.conversation, item.is_thread_reply) == (_TOPIC, False)
+    (path,) = attachments.files
+    assert path == ATTACHMENTS_BASE / f"telegram-{_TOPIC.id}" / "photo-100.jpg"
+
+
+_TOPIC_CREATED = _message(
+    kind=TelegramMessageKind.TOPIC_CREATED,
+    text=None,
+    thread_id=_THREAD,
+    topic_name="Fix the export",
+)
+
+
+def test_a_new_thread_records_its_name_and_reaches_nothing() -> None:
+    gateway, adapter, inbox, reply_index = _topic_gateway()
+
+    gateway.handle_message(_TOPIC_CREATED)
+
+    assert reply_index.topic_name(_TOPIC) == "Fix the export"
+    assert inbox.items == []
+    assert adapter.reactions == []
+    assert adapter.sent == []
+    # The thread's first message is still the first of its request.
+    gateway.handle_message(_message(update_id=9002, message_id=101, thread_id=_THREAD))
+    (item,) = inbox.items
+    assert (item.conversation, item.is_thread_reply) == (_TOPIC, False)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        _TOPIC_CREATED.model_copy(update={"sender_id": 99}),
+        _TOPIC_CREATED.model_copy(update={"chat_type": "group"}),
+    ],
+    ids=["stranger", "group"],
+)
+def test_a_new_thread_from_anyone_else_records_nothing(message: IncomingTelegramMessage) -> None:
+    gateway, _adapter, inbox, reply_index = _topic_gateway()
+
+    gateway.handle_message(message)
+
+    assert reply_index.topic_names == {}
+    assert inbox.items == []
+
+
+def test_a_new_thread_with_topics_off_records_nothing() -> None:
+    gateway, _adapter, inbox, reply_index = _gateway()
+
+    gateway.handle_message(_TOPIC_CREATED)
+
+    assert reply_index.topic_names == {}
+    assert inbox.items == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        _message(text="help", thread_id=_THREAD),
+        _message(text="/new", thread_id=_THREAD),
+        _message(kind=TelegramMessageKind.VOICE, text=None, thread_id=_THREAD),
+        _attachment_message(
+            thread_id=_THREAD,
+            attachment=IncomingAttachment(
+                file_id="file-abc",
+                file_size=TELEGRAM_ATTACHMENT_MAX_BYTES + 1,
+                file_name="photo-100.jpg",
+            ),
+        ),
+    ],
+    ids=["help", "empty-new", "unsupported-media", "oversize"],
+)
+def test_the_gateways_own_replies_in_a_thread_go_into_that_thread(
+    message: IncomingTelegramMessage,
+) -> None:
+    gateway, adapter, inbox, _reply_index = _topic_gateway()
+
+    gateway.handle_message(message)
+
+    assert adapter.sent
+    assert {(sent.thread_id, sent.reply_to) for sent in adapter.sent} == {(_THREAD, 100)}
+    assert inbox.items == []
+
+
+def test_the_gateways_own_replies_name_no_thread_with_topics_off() -> None:
+    gateway, adapter, _inbox, _reply_index = _gateway()
+
+    gateway.handle_message(_message(text="help", thread_id=_THREAD))
+
+    assert {sent.thread_id for sent in adapter.sent} == {None}
+
+
+def test_a_tap_on_a_question_in_a_thread_reaches_its_topics_request() -> None:
+    reply_index = MemoryReplyIndex()
+    reply_index.record(_TOPIC, "100", sent_by_pan=False, now=FIXED_NOW)
+    reply_index.record(_TOPIC, str(_QUESTION_MESSAGE), sent_by_pan=True, now=FIXED_NOW)
+    question = _open_question().model_copy(update={"conversation": _TOPIC})
+    gateway, _adapter, inbox, _reply_index = _topic_gateway(
+        reply_index, confirmations=MemoryPendingConfirmations(question)
+    )
+
+    gateway.handle_callback(_tap())
+
+    (item,) = inbox.items
+    assert (item.conversation, item.raw_text, item.is_thread_reply) == (_TOPIC, "2", True)
