@@ -348,6 +348,10 @@ as it works.
 
 ### Fixed
 
+- `pan service install` retries loading each agent for up to 15 seconds instead of 3. The Telegram
+  gateway can take over 10 seconds to stop (it finishes its open long poll), and its agent was
+  sometimes left unloaded after a reinstall.
+
 - The thread map (`FileThreadMap`) holds an advisory `flock` on `threads.json.lock` around every
   read-modify-write, so the watcher and a `pan` command can no longer overwrite each other's
   change; writes still replace the file atomically.
