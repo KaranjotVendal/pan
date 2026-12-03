@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -201,10 +203,6 @@ def test_a_status_whose_edit_fails_is_sent_anew() -> None:
             'fresh with "new: <your text>".',
         ),
         (
-            AnswerReady(text="Fixed it in **/Users/someone/dev/app/src/export.py**."),
-            "Fixed it in **.../export.py**.",
-        ),
-        (
             ScreenCaptured(text="$ make test\n2 passed"),
             "Screen text (no transcript yet):\n$ make test\n2 passed",
         ),
@@ -221,22 +219,101 @@ def test_a_status_whose_edit_fails_is_sent_anew() -> None:
         "untied",
         "selector-as-typed",
         "orchestrator-ended",
-        "answer",
         "screen",
     ],
 )
-def test_each_line_and_answer_is_one_plain_reply_to_the_root(
-    event: Event, expected_text: str
-) -> None:
+def test_each_line_is_one_plain_reply_to_the_root(event: Event, expected_text: str) -> None:
     reporter, adapter, reply_index = _reporter()
 
     returned = reporter.report(_CONVERSATION, event)
 
     assert returned is None
-    assert [(sent.chat_id, sent.reply_to, sent.text) for sent in adapter.sent] == [
-        (OWNER_CHAT_ID, _ROOT, expected_text)
+    assert [(sent.chat_id, sent.reply_to, sent.text, sent.html) for sent in adapter.sent] == [
+        (OWNER_CHAT_ID, _ROOT, expected_text, False)
     ]
     assert reply_index.roots() == {"500": str(_ROOT)}
+
+
+def test_an_answer_is_one_formatted_reply_to_the_root_with_its_paths_cut() -> None:
+    reporter, adapter, reply_index = _reporter()
+
+    returned = reporter.report(
+        _CONVERSATION,
+        AnswerReady(text="Fixed it in **/Users/someone/dev/app/src/export.py** & `make <x>`."),
+    )
+
+    assert returned is None
+    assert [(sent.chat_id, sent.reply_to, sent.text, sent.html) for sent in adapter.sent] == [
+        (
+            OWNER_CHAT_ID,
+            _ROOT,
+            "Fixed it in <b>.../export.py</b> &amp; <code>make &lt;x&gt;</code>.",
+            True,
+        )
+    ]
+    assert reply_index.roots() == {"500": str(_ROOT)}
+
+
+def test_a_refused_formatted_part_is_resent_plain_and_the_next_part_still_formatted() -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.refuse_html = lambda text: text.startswith("(1/2)")
+    reporter, _adapter, reply_index = _reporter(adapter)
+    first = "**first** " + "a" * 3000
+    second = "**second** " + "b" * 3000
+
+    reporter.report(_CONVERSATION, AnswerReady(text=f"{first}\n\n{second}"))
+
+    assert [(sent.text, sent.html) for sent in adapter.sent] == [
+        (f"(1/2)\n{first}", False),
+        (f"(2/2)\n<b>second</b> {'b' * 3000}", True),
+    ]
+    assert sorted(reply_index.roots()) == ["500", "501"]
+
+
+def test_a_refused_formatted_part_longer_as_plain_is_split_under_the_limit() -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.refuse_html = lambda _text: True
+    reporter, _adapter, _reply_index = _reporter(adapter)
+    links = "\n".join(f"[{number}](https://example.com/{'p' * 60})" for number in range(100))
+
+    reporter.report(_CONVERSATION, AnswerReady(text=links))
+
+    texts = adapter.texts()
+    assert len(texts) > 1
+    assert not any(sent.html for sent in adapter.sent)
+    assert all(_utf16_length(text) <= TELEGRAM_MESSAGE_MAX_LENGTH for text in texts)
+    assert "".join(texts).replace("\n", "") == links.replace("\n", "")
+
+
+def test_a_failed_plain_resend_raises() -> None:
+    adapter = FakeTelegramAdapter()
+    adapter.refuse_html = lambda _text: True
+    adapter.plain_send_error = TelegramPostError("send failed: NetworkError")
+    reporter, _adapter, _reply_index = _reporter(adapter)
+
+    with pytest.raises(TelegramPostError):
+        reporter.report(_CONVERSATION, AnswerReady(text="**done**"))
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _status(),
+        ThreadNotice(reason=ThreadNoticeReason.NOT_SENT),
+        QuestionAsked(candidate_labels=["pan-a"]),
+        ScreenCaptured(text="**not bold**"),
+        PrivateDetails(requester=str(OWNER_CHAT_ID), session_name="pan-a"),
+        SessionsListed(requester=str(OWNER_CHAT_ID), sessions=[], any_running=True),
+    ],
+    ids=["status", "notice", "question", "screen", "private-details", "sessions-list"],
+)
+def test_everything_but_an_answer_stays_plain(event: Event) -> None:
+    reporter, adapter, _reply_index = _reporter()
+
+    reporter.report(_CONVERSATION, event)
+
+    assert adapter.sent
+    assert not any(sent.html for sent in adapter.sent)
 
 
 def _keyboard(*pairs: tuple[str, str]) -> TelegramKeyboard:
@@ -314,13 +391,10 @@ def _utf16_length(text: str) -> int:
     [
         "\n".join("\N{GRINNING FACE}" * 60 for _line in range(100)),
         "\N{GRINNING FACE}" * 5000,
-        "```\n" + "\n".join("\N{ROCKET} step" * 20 for _line in range(80)) + "\n```",
     ],
-    ids=["astral-lines", "one-astral-line", "fenced"],
+    ids=["astral-lines", "one-astral-line"],
 )
-def test_a_long_answer_is_split_by_telegrams_utf16_count_without_adding_fences(
-    answer: str,
-) -> None:
+def test_a_long_answer_is_split_by_telegrams_utf16_count(answer: str) -> None:
     reporter, adapter, _reply_index = _reporter()
 
     reporter.report(_CONVERSATION, AnswerReady(text=answer))
@@ -329,8 +403,25 @@ def test_a_long_answer_is_split_by_telegrams_utf16_count_without_adding_fences(
     assert len(texts) > 1
     assert all(_utf16_length(text) <= TELEGRAM_MESSAGE_MAX_LENGTH for text in texts)
     bodies = [text.split("\n", 1)[1] for text in texts]
-    assert sum(body.count("```") for body in bodies) == answer.count("```")
     assert "".join(bodies).replace("\n", "") == answer.replace("\n", "")
+
+
+def test_a_long_code_block_is_closed_and_reopened_in_each_part() -> None:
+    reporter, adapter, _reply_index = _reporter()
+    steps = "\n".join("echo \N{ROCKET} step " + str(number) for number in range(400))
+    answer = f"```sh\n{steps}\n```"
+
+    reporter.report(_CONVERSATION, AnswerReady(text=answer))
+
+    texts = adapter.texts()
+    assert len(texts) > 1
+    for text in texts:
+        body = text.split("\n", 1)[1]
+        assert body.startswith('<pre><code class="language-sh">')
+        assert body.endswith("</code></pre>")
+        # Telegram counts the text left once the tags are parsed.
+        visible = html.unescape(re.sub(r"<[^>]*>", "", text))
+        assert _utf16_length(visible) <= TELEGRAM_MESSAGE_MAX_LENGTH
 
 
 def test_private_details_are_a_plain_reply_and_keep_their_paths() -> None:

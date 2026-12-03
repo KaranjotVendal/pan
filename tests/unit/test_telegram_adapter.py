@@ -27,13 +27,14 @@ from telegram import (
     Update,
     User,
 )
+from telegram.constants import ParseMode
 from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter
 from telegram.ext import CallbackQueryHandler, MessageHandler
 from telegram.warnings import PTBDeprecationWarning
 
 import pan.frontend.cli as cli
 import pan.frontend.wiring as wiring
-from pan.core.errors import TelegramFileTooBigError, TelegramPostError
+from pan.core.errors import TelegramFileTooBigError, TelegramFormatError, TelegramPostError
 from pan.core.models import PanConfig, TelegramButton, TelegramCredentials, TelegramKeyboard
 from pan.frontend.telegram.adapter import (
     BotApiTelegramAdapter,
@@ -374,7 +375,46 @@ def test_send_message_replies_to_the_root_even_if_it_is_gone_and_returns_the_id(
     assert (arguments["chat_id"], arguments["text"]) == (1234, "Not sent.")
     assert arguments["reply_parameters"].message_id == 100
     assert arguments["reply_parameters"].allow_sending_without_reply is True
-    assert "parse_mode" not in arguments
+    assert arguments["parse_mode"] is None
+
+
+def test_send_message_as_html_sends_it_with_the_html_parse_mode() -> None:
+    adapter, calls, _sleeps = _adapter()
+
+    adapter.send_message(1234, "<b>Sent.</b>", reply_to=100, html=True)
+
+    ((_name, arguments),) = calls
+    assert (arguments["text"], arguments["parse_mode"]) == ("<b>Sent.</b>", ParseMode.HTML)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        'Can\'t parse entities: unsupported start tag "x" at byte offset 3',
+        'Can\'t find end tag corresponding to start tag "b"',
+        "Message is too long",
+        "Text must be non-empty",
+        "Some new wording Telegram may use",
+    ],
+    ids=["parse-entities", "end-tag", "too-long", "empty", "any-other"],
+)
+def test_a_refused_html_send_raises_a_format_error_naming_only_its_type(refusal: str) -> None:
+    adapter, _calls, _sleeps = _adapter([BadRequest(refusal)])
+
+    with pytest.raises(TelegramFormatError) as raised:
+        adapter.send_message(1234, "<b>x", html=True)
+
+    assert str(raised.value) == "send failed: formatting refused (BadRequest)"
+
+
+def test_a_refused_plain_send_is_a_plain_post_error() -> None:
+    adapter, _calls, _sleeps = _adapter([BadRequest("Can't parse entities: unsupported start tag")])
+
+    with pytest.raises(TelegramPostError) as raised:
+        adapter.send_message(1234, "x", html=False)
+
+    assert not isinstance(raised.value, TelegramFormatError)
+    assert str(raised.value) == "send failed: BadRequest"
 
 
 def test_send_message_with_a_keyboard_puts_its_buttons_under_the_message() -> None:

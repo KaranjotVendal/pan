@@ -95,7 +95,8 @@ what Telegram adds and where it goes.
   the Slack or Telegram reporter by the conversation's source, building each reporter only when
   first used; commands that know their conversation take its reporter directly
   (`Wiring.reporter_for`), so missing credentials fail before anything changes.
-- **Plain text.** Telegram messages are sent with no parse mode. The wording stays in
+- **Plain text, answers formatted.** Telegram messages are sent with no parse mode, except a
+  session's answer (below). The wording stays in
   `slack_render`, rendered through a `TextMarkup` per source: `SLACK_MARKUP` (mrkdwn, `@pan`
   before a command) and `PLAIN_MARKUP` (no markup, no mention, commands in double quotes), so
   text from a person or a session is shown as typed and never regex-stripped afterwards. The
@@ -103,6 +104,24 @@ what Telegram adds and where it goes.
   Messages are split by Telegram's own count (UTF-16 code units, 4096) with no fences added.
   Paths are cut as in Slack, except in the private details and sessions list, which already go
   only to the owner.
+- **Formatted answers.** A session's answer (`AnswerReady`, from `check` or reply-in-thread mode)
+  is the one message sent with parse mode HTML: `frontend/telegram/format.py` turns the
+  GitHub-flavoured Markdown sessions write into the tags Telegram supports (bold, italic,
+  strikethrough, code, pre with a language class, links to http, https and mailto only, and
+  blockquote, expandable past 12 lines); headings become a bold line, `-`/`*`/`+` items "• "
+  lines, tables a pre block as typed, and everything else is escaped and shown as typed. Inline
+  formatting never spans a line, so each line is balanced on its own and a part can end at any
+  line; parts are cut by the visible text's UTF-16 count, preferring a blank line, and a code
+  block or quote cut between parts is closed and opened again (same language) in the next part.
+  Underscores inside a word or before a file extension (`snake_case`, `__init__.py`) are never
+  emphasis, and Telegram's nesting rules are kept (no code inside bold or a link). Paths are cut
+  from the Markdown before it is converted. Status messages, notices, questions with buttons, the
+  private details and the sessions list stay plain: their wording is pan's, and plain cannot be
+  refused. Telegram refusing a formatted part (a `BadRequest` about its markup, length or
+  emptiness) raises `TelegramFormatError`, a `TelegramPostError` the reporter catches: it sends
+  that part again as plain text (the part's own Markdown, as before this change), logs the
+  refusal without the text, and goes on with the next part, so an answer is never lost. Only a
+  failed plain send fails the report (exit 44, as before).
 - **One bot while polling.** The gateway's handler runs in a worker thread; its sends, edits and
   reactions run on the polling loop with the application's initialized bot
   (`BotApiTelegramAdapter.share_bot`). One-off CLI calls open a bot for the call.

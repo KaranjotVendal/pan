@@ -27,7 +27,7 @@ from pan.utils.text import status_label
 # only (pan sends with no parse mode, so no escaping can break a send): the wording is
 # slack_render's, rendered with PLAIN_MARKUP, so text from the person or a session is shown as
 # typed and a command to type has no "@pan" (every message in the chat is to pan). Everything
-# here is pure.
+# here is pure. A session's answer is the one exception: it goes as Telegram HTML (format.py).
 
 # The one reply to a voice note, audio, video, video note or sticker.
 UNSUPPORTED_MEDIA_REPLY = (
@@ -145,7 +145,7 @@ def telegram_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _cut_line(line: str, max_length: int) -> list[str]:
+def cut_line(line: str, max_length: int) -> list[str]:
     # A line longer than a part, cut into pieces that fit, never inside a character.
     pieces: list[str] = []
     piece: list[str] = []
@@ -170,7 +170,7 @@ def split_for_telegram(text: str, max_length: int = TELEGRAM_MESSAGE_PART_MAX_LE
     current_lines: list[str] = []
     current_length = 0
     for line in text.split("\n"):
-        for piece in _cut_line(line, max_length):
+        for piece in cut_line(line, max_length):
             piece_length = telegram_length(piece)
             if current_lines and current_length + 1 + piece_length > max_length:
                 parts.append("\n".join(current_lines))

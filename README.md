@@ -214,8 +214,13 @@ owner, in their private chat with pan's bot.
 - Messages from anyone else, and any group chat, are dropped without a reply.
 - Messages sent while the Mac was asleep or off arrive when the gateway is back (Telegram keeps
   them for 24 hours).
-- Everything is plain text: names and text from you or a session are shown as typed, and long
-  messages are split under Telegram's limit (4096, counted as Telegram counts). Local paths are
+- A session's answer is formatted: bold, italic, strikethrough, code, code blocks (with their
+  language), links, quotes (folded when longer than 12 lines), headings as bold lines, bullets
+  as "•" and tables as a monospace block. If Telegram refuses a formatted part, pan sends that
+  part again as plain text, so nothing is lost. Everything else pan sends (status, notices,
+  questions, session lists) is plain text: names and text from you or a session are shown as
+  typed. Long messages are split under Telegram's limit (4096, counted as Telegram counts); a
+  code block or quote cut between parts is closed and reopened. Local paths are
   cut to their last part, as in Slack, except in the
   private details and the sessions list: the chat is already private to you. A private chat has
   no message links, so the sessions list has none.

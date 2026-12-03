@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pan.core.errors import TelegramPostError
+from pan.core.errors import TelegramFormatError, TelegramPostError
 from pan.core.models import (
     Conversation,
     PendingConfirmation,
@@ -37,6 +37,8 @@ class SentMessage:
         message_id: int,
         keyboard: TelegramKeyboard | None = None,
         thread_id: int | None = None,
+        *,
+        html: bool = False,
     ) -> None:
         self.chat_id = chat_id
         self.text = text
@@ -44,14 +46,19 @@ class SentMessage:
         self.message_id = message_id
         self.keyboard = keyboard
         self.thread_id = thread_id
+        self.html = html
 
 
 class FakeTelegramAdapter:
     # The TelegramAdapter seam in memory. Sent messages get ids 500, 501, ...; `sent`, `edits`,
     # `reactions`, `removed_keyboards`, `answers` and `renamed_topics` record every call in
-    # order. `topics` is what topics_enabled answers. Set an `*_error` to make that call fail.
+    # order. `topics` is what topics_enabled answers. Set an `*_error` to make that call fail;
+    # `refuse_html` refuses a formatted (html) send whose text it is true for, as Telegram
+    # refuses markup it cannot parse, and `plain_send_error` fails plain sends only.
     def __init__(self) -> None:
         self.sent: list[SentMessage] = []
+        self.refuse_html: Callable[[str], bool] | None = None
+        self.plain_send_error: TelegramPostError | None = None
         self.edits: list[tuple[int, int, str]] = []
         self.reactions: list[tuple[int, int]] = []
         self.send_error: TelegramPostError | None = None
@@ -81,12 +88,19 @@ class FakeTelegramAdapter:
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
         thread_id: int | None = None,
+        html: bool = False,
     ) -> int:
         if self.send_error is not None:
             raise self.send_error
+        if html and self.refuse_html is not None and self.refuse_html(text):
+            raise TelegramFormatError("send failed: formatting refused (BadRequest)")
+        if not html and self.plain_send_error is not None:
+            raise self.plain_send_error
         message_id = self._next_id
         self._next_id += 1
-        self.sent.append(SentMessage(chat_id, text, reply_to, message_id, keyboard, thread_id))
+        self.sent.append(
+            SentMessage(chat_id, text, reply_to, message_id, keyboard, thread_id, html=html)
+        )
         return message_id
 
     def topics_enabled(self) -> bool:

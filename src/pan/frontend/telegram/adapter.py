@@ -24,6 +24,7 @@ from telegram import (
     ReplyParameters,
     Update,
 )
+from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import (
     Application,
@@ -34,7 +35,7 @@ from telegram.ext import (
 )
 from telegram.warnings import PTBDeprecationWarning
 
-from pan.core.errors import TelegramFileTooBigError, TelegramPostError
+from pan.core.errors import TelegramFileTooBigError, TelegramFormatError, TelegramPostError
 from pan.core.models import TelegramCredentials, TelegramKeyboard
 from pan.utils.config import TELEGRAM_RETRY_AFTER_MAX_SECONDS
 from pan.utils.logging import initialise_logger
@@ -370,6 +371,7 @@ class BotApiTelegramAdapter:
         reply_to: int | None = None,
         keyboard: TelegramKeyboard | None = None,
         thread_id: int | None = None,
+        html: bool = False,
     ) -> int:
         reply_parameters = (
             ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
@@ -379,13 +381,25 @@ class BotApiTelegramAdapter:
         reply_markup = _inline_markup(keyboard)
 
         async def send(bot: Bot) -> int:
-            sent = await bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                reply_parameters=reply_parameters,
-                reply_markup=reply_markup,
-                message_thread_id=thread_id,
-            )
+            try:
+                sent = await bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML if html else None,
+                    reply_parameters=reply_parameters,
+                    reply_markup=reply_markup,
+                    message_thread_id=thread_id,
+                )
+            except BadRequest as e:
+                # Any refusal of an HTML send (markup it cannot parse, a length or emptiness
+                # counted after parsing, or wording Telegram may change) is a
+                # TelegramFormatError, so the reporter resends the part as plain text and the
+                # answer is never lost; a plain send that is refused fails as before.
+                if html:
+                    raise TelegramFormatError(
+                        f"send failed: formatting refused ({type(e).__name__})"
+                    ) from None
+                raise
             return sent.message_id
 
         return self._call("send", send)

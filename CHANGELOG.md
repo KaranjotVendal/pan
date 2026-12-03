@@ -9,6 +9,21 @@ as it works.
 
 ### Added
 
+- Formatted answers in Telegram. A session's answer (`AnswerReady`) is sent with parse mode HTML:
+  `frontend/telegram/format.py` (`formatted_message_parts`, `markdown_to_telegram_html`) turns
+  its Markdown into Telegram HTML (`**`/`__` bold, `*`/`_` italic but never inside a word or
+  before a file extension, `~~` strikethrough, inline code, fenced blocks as
+  `<pre><code class="language-x">`, http/https/mailto links only, `#` headings as a bold line,
+  `-`/`*`/`+` items as "• ", `>` quotes as `<blockquote>`, `expandable` past 12 lines
+  (`TELEGRAM_QUOTE_EXPANDABLE_AFTER_LINES`), tables as `<pre>` as typed; everything else
+  escaped). Parts are cut by the visible text's UTF-16 count at line ends, preferring a blank
+  line; a code block or quote cut between parts is closed and reopened, with its language.
+  `TelegramAdapter.send_message` takes `html` (parse mode HTML); a `BadRequest` about the
+  markup, the length or an empty text on an html send raises the new `TelegramFormatError` (a
+  `TelegramPostError`, no new exit code), and the reporter resends that part as plain text (its
+  own Markdown) and carries on with the next. Status messages, notices, questions, private
+  details and session lists stay plain. `slack_format.table_end` is shared by both converters,
+  and `render.cut_line` is public.
 - One thread per request in Telegram, when the bot's Threaded Mode is on (set in @BotFather).
   The Telegram gateway reads it once at start (`TelegramAdapter.topics_enabled`, getMe's
   `has_topics_enabled`; a failure to read it means off, logged). With it on, a message carrying a
