@@ -51,10 +51,15 @@ uv run ruff check && uv run ruff format --check && uv run ty check && uv run pyt
 
 ### 1. Create the Slack app
 
-Create a new Slack app **from an app manifest** and paste `slack/manifest.yaml`. It requests only
-the scopes pan needs (`app_mentions:read`, `chat:write`, `reactions:write`, and the `*history`
-scopes to read thread replies) and enables Socket Mode, so no public URL is needed behind your
-laptop's NAT. Install the app to your workspace, then collect two tokens:
+Create a new Slack app **from an app manifest** and paste `slack/manifest.yaml`. It declares the
+app an agent (`agent_view`, `code_channels`), requests the scopes pan uses (`app_mentions:read`,
+`chat:write`, `reactions:read`, `reactions:write`, the `*history` scopes to read thread replies
+and DMs, and `assistant:write` and `code_channels:manage` for the agent features), subscribes to
+`app_mention`, `message.channels`, `message.im` and the agent events (`agent_session_stopped`,
+`app_home_opened`, `app_context_changed`, `agent_session_title_changed`; the gateway acknowledges
+the ones pan does not use yet and drops them), turns interactivity on for buttons and enables
+Socket Mode, so no public URL is needed behind your laptop's NAT. A DM reaches pan only from a
+person whose allowlist entry covers that DM's channel (`"*"`), like any other message. Install the app to your workspace, then collect two tokens:
 
 - the **bot token** (`xoxb-...`) from *OAuth & Permissions*, and
 - an **app-level token** (`xapp-...`, scope `connections:write`) from *Basic Information → App-Level
@@ -367,10 +372,15 @@ pan keeps a thread readable for everyone in the channel:
   *Stopped* (the session failed or was stopped). Small grey text under it names the session, how
   long the task has run and when the status was last updated (in each reader's own time zone). If
   the message was deleted or cannot be edited, pan posts a new one.
-- **The answer as its own message**, converted from Markdown to Slack's format (links, bold,
-  headings as bold lines, bullets, code blocks, strikethrough), with no session name, Inbox link or
-  "has finished" line around it. Long answers are split into numbered parts. The same answer is
-  never posted twice: `@pan check` after a reply-in-Slack turn only updates the status.
+- **The answer as its own message**, sent as the session wrote it in a Slack `markdown` block, so
+  Slack renders its Markdown itself (headings, tables, task lists, code blocks with their
+  language, links), with no session name, Inbox link or "has finished" line around it. Its first
+  line is the notification text. Answers over 11,500 characters are split into numbered parts
+  ("(1/2)"), a code block cut between parts being closed and opened again. If Slack refuses the
+  block, that part is posted the old way, converted to Slack's own format, so no answer is lost.
+  The same answer is never posted twice: `@pan check` after a reply-in-Slack turn only updates
+  the status. pan's other messages (status, help, private details, short lines) keep Slack's
+  own format.
 - **Private details only to you.** The session's Plannotator Inbox thread (its link is on your
   machine, so it means nothing to colleagues), its name and the terminal address arrive as a
   message only the requester can see, when the session starts and on `@pan check`. pan never puts

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from slack_fakes import RecordingSlack
 
-from pan.core.errors import SlackPostError
+from pan.core.errors import SlackMarkdownRejectedError, SlackPostError
 from pan.core.events import (
     AnswerReady,
     ChoiceUnclear,
@@ -337,25 +337,104 @@ def test_a_status_that_cannot_be_posted_raises() -> None:
         _report(_status(status_message_id="1700000000.000900"), slack)
 
 
+def test_a_screen_capture_is_posted_in_mrkdwn() -> None:
+    slack, _returned = _report(ScreenCaptured(text="> ready\nall tests pass"))
+
+    assert slack.texts() == ["Screen text (no transcript yet):\n```\n> ready\nall tests pass\n```"]
+    assert slack.markdown_posts == []
+
+
+_LONG_FENCED_ANSWER = "intro\n```python\n" + "x = 1\n" * 2500 + "```\nafter"
+
+
 @pytest.mark.parametrize(
-    "event, expected_texts",
+    "answer, expected_markdown",
     [
-        (AnswerReady(text="**Done.** See `app.py`."), ["*Done.* See `app.py`."]),
         (
-            AnswerReady(text="a" * 3000 + "\n\n" + "b" * 3000),
-            ["(1/2)\n" + "a" * 3000 + "\n", "(2/2)\n" + "b" * 3000],
+            "**Done.** See `app.py`.\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+            ["**Done.** See `app.py`.\n\n| a | b |\n|---|---|\n| 1 | 2 |"],
         ),
+        ("a" * 3000 + "\n\n" + "b" * 3000, ["a" * 3000 + "\n\n" + "b" * 3000]),
         (
-            ScreenCaptured(text="> ready\nall tests pass"),
-            ["Screen text (no transcript yet):\n```\n> ready\nall tests pass\n```"],
+            "a" * 8000 + "\n\n" + "b" * 8000,
+            ["(1/2)\n" + "a" * 8000 + "\n", "(2/2)\n" + "b" * 8000],
         ),
     ],
-    ids=["answer", "long-answer-in-parts", "screen"],
+    ids=["answer-as-written", "answer-under-the-limit-in-one-post", "long-answer-in-parts"],
 )
-def test_an_answer_is_posted_alone_in_mrkdwn(event: Event, expected_texts: list[str]) -> None:
-    slack, _returned = _report(event)
+def test_an_answer_is_posted_alone_as_a_markdown_block(
+    answer: str, expected_markdown: list[str]
+) -> None:
+    slack, _returned = _report(AnswerReady(text=answer))
+
+    assert slack.markdown_texts() == expected_markdown
+    assert slack.posts == []
+
+
+def test_a_long_answer_closes_and_reopens_a_fence_cut_between_parts() -> None:
+    slack, _returned = _report(AnswerReady(text=_LONG_FENCED_ANSWER))
+
+    parts = slack.markdown_texts()
+    assert len(parts) == 2
+    assert all(len(part) <= 12000 for part in parts)
+    assert parts[0].startswith("(1/2)\nintro\n```python\n")
+    assert parts[0].endswith("\n```")
+    assert parts[1].startswith("(2/2)\n```\n")
+    assert all(part.count("```") % 2 == 0 for part in parts)
+
+
+@pytest.mark.parametrize(
+    "answer, expected_fallback",
+    [
+        ("**Done.** See `app.py`.\nmore", "**Done.** See `app.py`."),
+        ("\n\n  first line  \nsecond", "first line"),
+        ("c" * 400, "c" * 150),
+    ],
+    ids=["first-line", "first-non-blank-line", "cut-to-150"],
+)
+def test_an_answer_notification_text_is_its_first_line(answer: str, expected_fallback: str) -> None:
+    slack, _returned = _report(AnswerReady(text=answer))
+
+    assert [fallback for *_rest, fallback in slack.markdown_posts] == [expected_fallback]
+
+
+@pytest.mark.parametrize(
+    "answer, expected_texts",
+    [
+        ("**Done.** See `app.py`.", ["*Done.* See `app.py`."]),
+        (
+            "a" * 8000 + "\n\n" + "b" * 8000,
+            [
+                "(1/2, 1/3)\n" + "a" * 3492,
+                "(1/2, 2/3)\n" + "a" * 3492,
+                "(1/2, 3/3)\n" + "a" * 1016 + "\n",
+                "(2/2, 1/3)\n" + "b" * 3492,
+                "(2/2, 2/3)\n" + "b" * 3492,
+                "(2/2, 3/3)\n" + "b" * 1016,
+            ],
+        ),
+    ],
+    ids=["answer", "long-answer-each-part-again-in-mrkdwn-parts"],
+)
+def test_an_answer_slack_refuses_as_markdown_is_posted_in_mrkdwn(
+    answer: str, expected_texts: list[str]
+) -> None:
+    slack = RecordingSlack()
+    slack.markdown_error = SlackMarkdownRejectedError("invalid_blocks")
+
+    _report(AnswerReady(text=answer), slack)
 
     assert slack.texts() == expected_texts
+
+
+def test_an_answer_that_fails_for_another_reason_raises() -> None:
+    slack = RecordingSlack()
+    slack.markdown_error = SlackPostError("down")
+
+    with pytest.raises(SlackPostError):
+        _report(AnswerReady(text="done"), slack)
+
+    assert slack.posts == []
 
 
 def test_private_details_go_to_the_requester_only() -> None:

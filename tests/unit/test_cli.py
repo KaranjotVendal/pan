@@ -860,6 +860,7 @@ def test_stop_reaches_an_x_record_when_the_id_has_no_slack_record(
     assert stopped is not None
     assert stopped.status is WorkerStatus.FAILED
     assert slack.posts == []
+    assert slack.markdown_posts == []
 
 
 @pytest.mark.parametrize(
@@ -922,6 +923,7 @@ def test_stop_edits_the_threads_status_message_to_stopped(
         ("1718000000.000900", "Stopped: fix the bug")
     ]
     assert slack.posts == []
+    assert slack.markdown_posts == []
 
 
 def test_stop_never_stops_a_session_pan_did_not_start(
@@ -1054,6 +1056,7 @@ def test_completion_hook_resolves_by_cwd_and_updates_the_status(
 
     assert result.exit_code == 0, result.output
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert [(post.channel, post.thread_ts, post.text) for post in slack.status_posts] == [
         ("C1", "t-1", expected_text)
     ]
@@ -1080,6 +1083,7 @@ def test_hook_exits_cleanly_without_posting(
     assert result.exit_code == 0
     assert result.exception is None
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.status_posts == []
     assert thread_map.get(Conversation.slack("t-1")) == tied
 
@@ -1368,6 +1372,7 @@ def test_sessions_show_sends_the_chosen_sessions_to_the_requester_only(
     assert result.exit_code == 0
     assert result.stdout == ""
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.ephemerals == [("C000TEST", "1700000000.000100", "U000TEST", expected_text)]
 
 
@@ -1402,6 +1407,7 @@ def test_sessions_posts_nothing_publicly_when_the_private_list_fails(
 
     assert isinstance(result.exception, PrivateMessageError)
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.ephemerals == []
 
 
@@ -1437,6 +1443,7 @@ def test_sessions_rejects_incomplete_slack_options(
 
     assert result.exit_code != 0
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.ephemerals == []
 
 
@@ -1745,6 +1752,7 @@ def test_send_command_sends_only_to_a_session_the_person_named(
     if not expected_sent:
         assert isinstance(result.exception, NoExactMatchError)
     assert slack.posts == []
+    assert slack.markdown_posts == []
 
 
 @pytest.mark.parametrize(
@@ -1831,6 +1839,7 @@ def test_x_threads_never_reach_an_existing_session(
         "messages from X cannot use to <name>: yet; they can only start new sessions"
     )
     assert slack.posts == []
+    assert slack.markdown_posts == []
 
 
 @pytest.mark.parametrize(
@@ -2020,6 +2029,7 @@ def test_a_later_message_from_someone_else_does_not_block_the_action(
     assert result.exit_code == 0, result.output
     assert calls == [stubbed]
     assert slack.posts == []
+    assert slack.markdown_posts == []
 
 
 def test_propose_command_wires_to_propose_sessions(
@@ -2166,6 +2176,7 @@ def test_confirm_command_sends_only_on_the_requesters_own_answer(
         assert isinstance(result.exception, UnansweredQuestionError)
         assert terminal_host.sent == []
         assert slack.posts == []
+        assert slack.markdown_posts == []
 
 
 @pytest.fixture

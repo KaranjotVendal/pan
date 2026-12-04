@@ -11,7 +11,7 @@ import pytest
 from pydantic import SecretStr
 from slack_sdk.errors import SlackApiError
 
-from pan.core.errors import SlackPostError
+from pan.core.errors import SlackMarkdownRejectedError, SlackPostError
 from pan.core.models import (
     Conversation,
     InboxItem,
@@ -21,7 +21,11 @@ from pan.core.models import (
     ThreadSource,
 )
 from pan.data.threadmap import FileThreadMap
-from pan.frontend.gateway.app import BoltSlackAdapter
+from pan.frontend.gateway.app import (
+    IGNORED_EVENT_TYPES,
+    BoltSlackAdapter,
+    acknowledge_ignored_event,
+)
 
 _FIXED_NOW = datetime(2026, 7, 16, 10, 0, 0, tzinfo=UTC)
 
@@ -725,3 +729,116 @@ def test_permalink_failure_is_logged_not_raised(
 
     assert link is None
     assert "permalink" in caplog.text
+
+
+_MARKDOWN_ANSWER = (
+    "## Done\n\nSee [the notes](/Users/someone/dev/pan-worktrees/pan-7/notes.md) and "
+    "`~/dev/pan/app.py`.\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+)
+_REDACTED_MARKDOWN_ANSWER = (
+    "## Done\n\nSee [the notes](.../notes.md) and `.../app.py`.\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+)
+
+
+def test_post_markdown_sends_one_markdown_block_with_paths_cut() -> None:
+    adapter, _client, _inbox, timeline = _make_adapter({})
+
+    adapter.post_markdown(
+        "C000TEST", "1700000000.000100", _MARKDOWN_ANSWER, "Saved to /home/someone/repo"
+    )
+
+    assert timeline == [
+        (
+            "post_blocks",
+            (
+                "C000TEST",
+                "1700000000.000100",
+                [{"type": "markdown", "text": _REDACTED_MARKDOWN_ANSWER}],
+                "Saved to .../repo",
+            ),
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "error_code, expected_error",
+    [
+        ("invalid_blocks", SlackMarkdownRejectedError),
+        ("invalid_blocks_format", SlackMarkdownRejectedError),
+        ("msg_too_long", SlackMarkdownRejectedError),
+        ("channel_not_found", SlackPostError),
+        ("ratelimited", SlackPostError),
+    ],
+)
+def test_post_markdown_tells_a_refused_block_from_other_failures(
+    error_code: str, expected_error: type[SlackPostError]
+) -> None:
+    adapter, client, _inbox, _timeline = _make_adapter({})
+    client.post_error = SlackApiError("refused", {"ok": False, "error": error_code})
+
+    with pytest.raises(SlackPostError) as raised:
+        adapter.post_markdown("C000TEST", "1700000000.000100", "**hi**", "hi")
+
+    assert type(raised.value) is expected_error
+
+
+class RecordingBoltApp:
+    def __init__(self) -> None:
+        self.listeners: dict[str, Any] = {}
+
+    def event(self, event_type: str) -> Any:
+        def register(listener: Any) -> Any:
+            self.listeners[event_type] = listener
+            return listener
+
+        return register
+
+
+def test_listeners_acknowledge_the_unused_subscribed_events_only() -> None:
+    adapter, _client, _inbox, _timeline = _make_adapter(_ALLOWED_USERS)
+    app = RecordingBoltApp()
+
+    adapter.register_listeners(app, "Bbot")
+
+    assert set(app.listeners) == {"app_mention", "message", *IGNORED_EVENT_TYPES}
+    assert "agent_session_stopped" not in app.listeners
+    for event_type in IGNORED_EVENT_TYPES:
+        assert app.listeners[event_type] is acknowledge_ignored_event
+
+
+@pytest.mark.parametrize("event_type", IGNORED_EVENT_TYPES)
+@pytest.mark.usefixtures("app_logger_capture")
+def test_an_ignored_event_writes_nothing_and_logs_only_its_type(
+    caplog: pytest.LogCaptureFixture, event_type: str
+) -> None:
+    adapter, _client, inbox, timeline = _make_adapter(_ALLOWED_USERS)
+    app = RecordingBoltApp()
+    adapter.register_listeners(app, "Bbot")
+    caplog.set_level(logging.DEBUG, logger="pan.frontend.gateway.app")
+
+    app.listeners[event_type]({"type": event_type, "user": "U1", "channel": "D000TEST"})
+
+    assert (inbox.items, timeline) == ([], [])
+    assert [record.getMessage() for record in caplog.records] == [
+        f"gateway ignored event type={event_type}"
+    ]
+
+
+def test_direct_message_from_an_allowed_user_outside_their_channels_is_dropped() -> None:
+    timeline: list[tuple[str, Any]] = []
+    inbox = FakeInbox(timeline)
+    adapter = BoltSlackAdapter(
+        _credentials(),
+        _config({"U1": {"channels": [_TEST_CHANNEL]}}),
+        inbox,
+        FakeClock(),
+        web_client=FakeWebClient(timeline),
+        thread_map=ExplodingThreadMap(),
+    )
+    app = RecordingBoltApp()
+    adapter.register_listeners(app, "Bbot")
+    direct_message = _reply(channel="D000TEST", channel_type="im")
+
+    app.listeners["message"](direct_message, {"event_id": "Ev1"})
+
+    assert (inbox.items, timeline) == ([], [])

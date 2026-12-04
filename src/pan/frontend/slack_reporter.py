@@ -13,7 +13,7 @@ from pan.core.events import (
 )
 from pan.core.models import TELEGRAM_PLACE_PREFIX, Conversation, SessionSummary
 from pan.core.seams import SlackAdapter
-from pan.frontend.gateway.slack_post import slack_post, slack_post_parts
+from pan.frontend.gateway.slack_post import slack_post, slack_post_markdown, slack_post_parts
 from pan.frontend.slack_render import (
     LineEvent,
     line_text,
@@ -49,8 +49,9 @@ def thread_permalinks(slack: SlackAdapter, sessions: list[SessionSummary]) -> di
 
 class SlackReporter:
     # The Reporter (core.seams) for a Slack thread: each event rendered by slack_render into
-    # the text and blocks pan posts, and sent through the SlackAdapter. Plain lines and answers
-    # go through slack_post (INV-4); the status message is posted as blocks or edited in place;
+    # the text and blocks pan posts, and sent through the SlackAdapter. Plain lines go through
+    # slack_post (INV-4); a session's answer goes as Slack markdown blocks (slack_post_markdown),
+    # falling back to slack_post when Slack refuses a block; the status message is posted as blocks or edited in place;
     # private details and the sessions list are ephemeral, for the requester alone. A failed
     # post raises SlackPostError, as does a conversation with no channel.
     def __init__(self, slack: SlackAdapter) -> None:
@@ -62,7 +63,7 @@ class SlackReporter:
         if isinstance(event, LineEvent):
             slack_post(self._slack, conversation, line_text(event))
         elif isinstance(event, AnswerReady):
-            slack_post_parts(self._slack, conversation, event.text)
+            slack_post_markdown(self._slack, conversation, event.text)
         elif isinstance(event, ScreenCaptured):
             slack_post_parts(self._slack, conversation, screen_text(event.text))
         elif isinstance(event, PrivateDetails):

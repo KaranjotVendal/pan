@@ -127,6 +127,7 @@ def test_stop_hook_marks_idle_and_posts_a_finished_status_without_an_answer(
     stop_hook(_CONVERSATION, thread_map, SlackReporter(slack), stdin=io.StringIO(payload))
 
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.status_texts() == ["Finished"]
     assert thread_map.status_messages == [(_THREAD, "status-1")]
     assert thread_map.status_updates == [(_THREAD, WorkerStatus.IDLE)]
@@ -180,6 +181,7 @@ def test_hook_of_a_session_whose_thread_moved_on_only_updates_its_own_record(
     )
 
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.status_posts == []
     assert slack.status_updates == []
     assert thread_map.updated_session_names == ["pan-task"]
@@ -198,6 +200,7 @@ def test_stop_hook_posts_no_answer_when_the_transcript_is_missing(tmp_path: Path
     stop_hook(_CONVERSATION, thread_map, SlackReporter(slack), stdin=io.StringIO(payload))
 
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.status_texts() == ["Finished"]
 
 
@@ -233,8 +236,15 @@ def test_stop_hook_extracts_last_assistant_text_from_transcript(tmp_path: Path) 
 
     stop_hook(_CONVERSATION, thread_map, SlackReporter(slack), stdin=io.StringIO(payload))
 
-    # Only the answer, converted to Slack mrkdwn: no session name, no Inbox link.
-    assert slack.posts == [("C1", _THREAD, "*Done.* See <https://x.test/1|the PR>")]
+    # Only the answer, as the session wrote it (a Slack markdown block): no session name, no Inbox link.
+    assert slack.markdown_posts == [
+        (
+            "C1",
+            _THREAD,
+            "**Done.** See [the PR](https://x.test/1)",
+            "**Done.** See [the PR](https://x.test/1)",
+        )
+    ]
 
 
 @pytest.mark.parametrize(
@@ -275,6 +285,7 @@ def test_notification_hook_marks_blocked_and_shows_the_prompt_in_the_status(
     )
 
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert [post.blocks[0]["text"]["text"] for post in slack.status_posts] == [expected_section]
     assert thread_map.status_updates == [(_THREAD, WorkerStatus.BLOCKED)]
 
@@ -347,6 +358,7 @@ def test_hook_raises_when_thread_unknown(hook: object, payload: dict) -> None:
 
     # Nothing is posted or transitioned when the thread is unknown.
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert thread_map.status_updates == []
 
 
@@ -818,7 +830,7 @@ def test_stop_hook_never_posts_the_same_answer_twice(tmp_path: Path) -> None:
     stop_hook(_CONVERSATION, thread_map, SlackReporter(slack), stdin=io.StringIO(payload))
     stop_hook(_CONVERSATION, thread_map, SlackReporter(slack), stdin=io.StringIO(payload))
 
-    assert slack.posts == [("C1", _THREAD, "same")]
+    assert slack.markdown_posts == [("C1", _THREAD, "same", "same")]
     assert len(thread_map.posted_answers) == 1
 
 
@@ -859,5 +871,6 @@ def test_a_hook_leaves_a_thread_waiting_for_a_handoff_alone(
     )
 
     assert slack.posts == []
+    assert slack.markdown_posts == []
     assert slack.status_texts() == []
     assert thread_map.status_updates == []

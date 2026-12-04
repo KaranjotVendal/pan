@@ -159,6 +159,13 @@ SLACK_TABLE_PAD_CHAR = " "
 # the part label and for mrkdwn escaping, which can lengthen the text.
 SLACK_MESSAGE_PART_MAX_LENGTH = 3500
 
+# A session's answer is posted as one Slack markdown block per message. Slack allows 12,000
+# characters across all markdown blocks in one message; a long answer is posted in parts of at
+# most this many, leaving room for the "(k/n)" label. Its notification text is the answer's first
+# line, cut to SLACK_MARKDOWN_FALLBACK_MAX_LENGTH characters.
+SLACK_MARKDOWN_PART_MAX_LENGTH = 11500
+SLACK_MARKDOWN_FALLBACK_MAX_LENGTH = 150
+
 # Telegram rejects a message longer than this many characters. A long Telegram message is sent in
 # parts of at most TELEGRAM_MESSAGE_PART_MAX_LENGTH, leaving room for the "(k/n)" label.
 TELEGRAM_MESSAGE_MAX_LENGTH = 4096

@@ -38,6 +38,11 @@ class SlackAdapter(Protocol):
         self, channel: str, thread_ts: str, blocks: list[dict[str, Any]], text: str
     ) -> str: ...
 
+    # One Slack markdown block holding `markdown` (GitHub markdown, rendered by Slack), with
+    # `fallback` as the notification text. Raises SlackMarkdownRejectedError when Slack refuses
+    # the block, SlackPostError on any other failure.
+    def post_markdown(self, channel: str, thread_ts: str, markdown: str, fallback: str) -> None: ...
+
     # Replace a posted message's blocks and fallback text (chat.update).
     def update_message(
         self, channel: str, ts: str, blocks: list[dict[str, Any]], text: str

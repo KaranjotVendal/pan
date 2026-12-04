@@ -17,13 +17,16 @@ class RecordingSlack:
     # Records every kind of Slack write. `posts` holds plain messages as (channel, thread, text);
     # status messages posted as blocks are in `status_posts`, edits in `status_updates`, and
     # ephemeral messages in `ephemerals` as (channel, thread, user, text). `permalinks` holds
-    # the links `permalink` returns, by message ts. Set `update_error`, `post_blocks_error` or
-    # `ephemeral_error` to make that call fail.
+    # the links `permalink` returns, by message ts. Session answers posted as markdown blocks are
+    # in `markdown_posts` as (channel, thread, markdown, fallback). Set `update_error`,
+    # `post_blocks_error`, `markdown_error` or `ephemeral_error` to make that call fail.
     def __init__(self) -> None:
         self.posts: list[tuple[str, str, str]] = []
         self.status_posts: list[StatusPost] = []
         self.status_updates: list[tuple[str, str, list[dict[str, Any]], str]] = []
         self.ephemerals: list[tuple[str, str, str, str]] = []
+        self.markdown_posts: list[tuple[str, str, str, str]] = []
+        self.markdown_error: SlackPostError | None = None
         self.update_error: SlackPostError | None = None
         self.post_blocks_error: SlackPostError | None = None
         self.ephemeral_error: SlackPostError | None = None
@@ -46,6 +49,11 @@ class RecordingSlack:
         self._next_ts += 1
         return f"status-{self._next_ts}"
 
+    def post_markdown(self, channel: str, thread_ts: str, markdown: str, fallback: str) -> None:
+        if self.markdown_error is not None:
+            raise self.markdown_error
+        self.markdown_posts.append((channel, thread_ts, markdown, fallback))
+
     def update_message(
         self, channel: str, ts: str, blocks: list[dict[str, Any]], text: str
     ) -> None:
@@ -66,6 +74,9 @@ class RecordingSlack:
 
     def texts(self) -> list[str]:
         return [text for _channel, _thread, text in self.posts]
+
+    def markdown_texts(self) -> list[str]:
+        return [markdown for _channel, _thread, markdown, _fallback in self.markdown_posts]
 
     def status_texts(self) -> list[str]:
         # The fallback text of every status post and edit, in the order they happened per kind.
