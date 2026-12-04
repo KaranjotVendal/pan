@@ -26,6 +26,25 @@ as it works.
   event type only, so Bolt no longer logs them as unhandled. Listener registration moved from
   `BoltSlackAdapter.start` to `register_listeners`, so it is tested.
 
+- Buttons on pan's question in Slack. `SlackReporter` posts `QuestionAsked` as blocks
+  (`slack_render.question_blocks`): today's question text, then an actions block with `Yes` and
+  `No` for one candidate or `1`, `2`, ... and `None` for several, each button's `action_id` and
+  `value` `pan:<choice>`, and a `block_id` fingerprinting the candidates
+  (`question_block_id`). `ChoiceUnclear` stays a plain line. The gateway registers a Bolt
+  `block_actions` listener for `pan:` actions, acks at once and hands the tap to
+  `frontend/gateway/choice_taps.py` (`SlackChoiceTaps`, built only when the gateway's adapter is
+  given the confirmations store). A tap is taken only when `auth_check` passes for the user and
+  channel, it is on pan's own message in a thread with a known choice, the thread's question is
+  live (`live_pending`), not answered since pan last asked and the one the buttons belong to
+  (same `block_id`), the tapper is the question's requester, and the question was not tapped
+  already (in memory, last 500). It appends the item typing would make (raw text
+  `yes`/`no`/`none`/the number, author the tapper, `is_thread_reply` and `mentioned` true, id
+  `slack-cb-<message ts>-<action ts>`), so `pan confirm` and its gate are unchanged, then edits
+  the question to drop the buttons and add "<@requester> picked <choice>". A refused tap gets an
+  ephemeral "This question has closed." or "Only the person who asked can answer this." and no
+  item; a tap from outside the allowlist, or not on pan's question, is dropped with a log line.
+  The tap vocabulary (`CHOICE_DATA_PREFIX`, `choice_label`, `question_choices`, `tapped_choice`,
+  `CLOSED_QUESTION_TEXT`) moved to `slack_render` and is shared with Telegram.
 - A worker brief whose task links to a post on X (x.com or twitter.com, `/<user>/status/<id>`)
   tells the session to read it through X's own embed service (cdn.syndication.twimg.com), then
   the public mirror api.fxtwitter.com, since x.com needs a login, to treat its text as

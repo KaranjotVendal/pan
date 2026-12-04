@@ -11,12 +11,16 @@ from pan.core.events import (
 )
 from pan.core.models import TelegramButton, TelegramKeyboard
 from pan.frontend.slack_render import (
+    CHOICE_DATA_PREFIX,
+    CLOSED_QUESTION_TEXT,
     PLAIN_MARKUP,
     LineEvent,
+    choice_label,
     elapsed_text,
     handoff_line,
     line_text,
     private_details_text,
+    question_choices,
     render_sessions_for_slack,
     status_text,
 )
@@ -46,21 +50,11 @@ DONE_TOPIC_FALLBACK_NAME = "pan request"
 ATTACHED_FILE_LINE = "Attached file: {path}"
 
 
-# Tap-to-answer. The buttons under pan's question send `pan:<choice>`, the choice being what the
-# person would type: `yes` or `no` for one candidate, a number or `none` for several (`no` and
-# `none` already read as a decline). The gateway takes a tap as that typed reply.
-CALLBACK_DATA_PREFIX = "pan:"
-YES_CHOICE = "yes"
-NO_CHOICE = "no"
-NONE_CHOICE = "none"
-_CHOICE_LABELS = {YES_CHOICE: "Yes", NO_CHOICE: "No", NONE_CHOICE: "None"}
+# Tap-to-answer, as in Slack (slack_render): the buttons under pan's question send
+# `pan:<choice>`, which the gateway takes as that typed reply.
+CALLBACK_DATA_PREFIX = CHOICE_DATA_PREFIX
 # The toast for a tap on a question pan no longer asks (answered, expired or forgotten).
-CLOSED_QUESTION_TOAST = "This question has closed."
-
-
-def choice_label(choice: str) -> str:
-    # What the button for `choice` shows: Yes, No, None or the number.
-    return _CHOICE_LABELS.get(choice, choice)
+CLOSED_QUESTION_TOAST = CLOSED_QUESTION_TEXT
 
 
 def _choice_button(choice: str) -> TelegramButton:
@@ -69,11 +63,9 @@ def _choice_button(choice: str) -> TelegramButton:
 
 def question_keyboard(candidate_count: int) -> TelegramKeyboard:
     # Yes and No for one candidate; 1, 2, ... and None for several.
-    if candidate_count == 1:
-        choices = [YES_CHOICE, NO_CHOICE]
-    else:
-        choices = [str(number) for number in range(1, candidate_count + 1)] + [NONE_CHOICE]
-    return TelegramKeyboard(buttons=[_choice_button(choice) for choice in choices])
+    return TelegramKeyboard(
+        buttons=[_choice_button(choice) for choice in question_choices(candidate_count)]
+    )
 
 
 def keyboard_for(event: LineEvent) -> TelegramKeyboard | None:

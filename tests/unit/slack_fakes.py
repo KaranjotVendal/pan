@@ -15,7 +15,8 @@ class StatusPost:
 
 class RecordingSlack:
     # Records every kind of Slack write. `posts` holds plain messages as (channel, thread, text);
-    # status messages posted as blocks are in `status_posts`, edits in `status_updates`, and
+    # messages posted as blocks (the status message, pan's question with its buttons) are in
+    # `status_posts`, edits (a status update, a tapped question) in `status_updates`, and
     # ephemeral messages in `ephemerals` as (channel, thread, user, text). `permalinks` holds
     # the links `permalink` returns, by message ts. Session answers posted as markdown blocks are
     # in `markdown_posts` as (channel, thread, markdown, fallback). Set `update_error`,

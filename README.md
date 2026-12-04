@@ -385,8 +385,16 @@ pan keeps a thread readable for everyone in the channel:
   machine, so it means nothing to colleagues), its name and the terminal address arrive as a
   message only the requester can see, when the session starts and on `@pan check`. pan never puts
   a `localhost` link in a normal message.
-- **Refusals and questions stay one short line**: busy, waiting on a prompt, not found, "Send this
-  to ...? Reply yes.".
+- **Refusals stay one short line**: busy, waiting on a prompt, not found.
+- **Buttons on pan's question.** "Send this to ...? Reply yes." comes with `Yes` and `No`
+  buttons, "Which session?" with `1`, `2`, ... and `None`. A tap counts exactly as typing `yes`,
+  `no`, `none` or the number in the thread: the buttons go away and the question gains a
+  "@you picked 2" line. Only the person pan asked can tap (anyone else sees "Only the person who
+  asked can answer this.", privately); a tap on a question that is answered, expired or replaced
+  by a newer one, or a second tap, sees "This question has closed." Asking again after an unclear
+  reply stays a plain line, and typing the answer still works as before. The buttons need
+  interactivity on in the Slack app, which `slack/manifest.yaml` sets (over Socket Mode, so no
+  request URL).
 
 - **No local paths in public posts.** Every message and status edit pan posts in a thread has
   paths under `/Users`, `/home` or `~` and `file://` URLs cut to their last part (`.../pan-7`),

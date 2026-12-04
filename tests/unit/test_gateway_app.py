@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
@@ -10,12 +10,15 @@ from urllib.error import URLError
 import pytest
 from pydantic import SecretStr
 from slack_sdk.errors import SlackApiError
+from telegram_fakes import MemoryPendingConfirmations
 
 from pan.core.errors import SlackMarkdownRejectedError, SlackPostError
 from pan.core.models import (
+    ConfirmationCandidate,
     Conversation,
     InboxItem,
     PanConfig,
+    PendingConfirmation,
     SlackCredentials,
     ThreadRecord,
     ThreadSource,
@@ -26,6 +29,7 @@ from pan.frontend.gateway.app import (
     BoltSlackAdapter,
     acknowledge_ignored_event,
 )
+from pan.frontend.slack_render import question_block_id, question_blocks
 
 _FIXED_NOW = datetime(2026, 7, 16, 10, 0, 0, tzinfo=UTC)
 
@@ -783,12 +787,21 @@ def test_post_markdown_tells_a_refused_block_from_other_failures(
 
 
 class RecordingBoltApp:
+    # `listeners` by event type, `actions` by the action id matcher (a pattern).
     def __init__(self) -> None:
         self.listeners: dict[str, Any] = {}
+        self.actions: dict[Any, Any] = {}
 
     def event(self, event_type: str) -> Any:
         def register(listener: Any) -> Any:
             self.listeners[event_type] = listener
+            return listener
+
+        return register
+
+    def action(self, matcher: Any) -> Any:
+        def register(listener: Any) -> Any:
+            self.actions[matcher] = listener
             return listener
 
         return register
@@ -842,3 +855,142 @@ def test_direct_message_from_an_allowed_user_outside_their_channels_is_dropped()
     app.listeners["message"](direct_message, {"event_id": "Ev1"})
 
     assert (inbox.items, timeline) == ([], [])
+
+
+# Taps on the buttons under pan's question (block_actions), through the gateway adapter.
+_TAP_THREAD = "1718000000.000200"
+_TAP_QUESTION_TS = "1718000000.000700"
+_TAP_LABELS = ["pan-a", "pan-b"]
+
+
+def _tap_question(requester: str = "U1") -> PendingConfirmation:
+    return PendingConfirmation(
+        conversation=Conversation.slack(_TAP_THREAD, "C1"),
+        selector="backend",
+        task="add the tests",
+        requester=requester,
+        candidates=[
+            ConfirmationCandidate(address=f"t{idx}", cwd=Path("/tmp/wt"), label=label)
+            for idx, label in enumerate(_TAP_LABELS)
+        ],
+        created_at=_FIXED_NOW - timedelta(minutes=1),
+    )
+
+
+def _tap_body(user: str = "U1", value: str = "pan:2") -> dict[str, Any]:
+    # The fields of a block_actions payload the gateway reads, as Slack sends them.
+    return {
+        "type": "block_actions",
+        "user": {"id": user},
+        "channel": {"id": "C1"},
+        "container": {"type": "message", "message_ts": _TAP_QUESTION_TS, "channel_id": "C1"},
+        "message": {
+            "type": "message",
+            "bot_id": "B0PAN",
+            "ts": _TAP_QUESTION_TS,
+            "thread_ts": _TAP_THREAD,
+            "text": "Which session? Reply 1 or 2:\n1. pan-a\n2. pan-b",
+            "blocks": question_blocks(_TAP_LABELS),
+        },
+        "actions": [
+            {
+                "type": "button",
+                "action_id": value,
+                "block_id": question_block_id(_TAP_LABELS),
+                "value": value,
+                "action_ts": "1718000001.000800",
+            }
+        ],
+    }
+
+
+def _tap_adapter(
+    confirmations: MemoryPendingConfirmations | None,
+) -> tuple[BoltSlackAdapter, FakeInbox, list[tuple[str, Any]]]:
+    timeline: list[tuple[str, Any]] = []
+    inbox = FakeInbox(timeline)
+    adapter = BoltSlackAdapter(
+        _credentials(),
+        _config({"U1": {"channels": ["*"]}, "U2": {"channels": ["*"]}}),
+        inbox,
+        FakeClock(),
+        web_client=FakeWebClient(timeline),
+        confirmations=confirmations,
+    )
+    return adapter, inbox, timeline
+
+
+def test_a_tap_payload_becomes_the_typed_reply_and_edits_the_question() -> None:
+    adapter, inbox, timeline = _tap_adapter(MemoryPendingConfirmations(_tap_question()))
+
+    adapter.handle_choice_tap(_tap_body())
+
+    assert [kind for kind, _value in timeline] == ["append", "update"]
+    (item,) = inbox.items
+    assert (item.id, item.author, item.raw_text) == (
+        f"slack-cb-{_TAP_QUESTION_TS}-1718000001.000800",
+        "U1",
+        "2",
+    )
+    assert item.conversation == Conversation.slack(_TAP_THREAD, "C1")
+    assert (item.is_thread_reply, item.mentioned) == (True, True)
+    channel, ts, blocks, _text = timeline[1][1]
+    assert (channel, ts) == ("C1", _TAP_QUESTION_TS)
+    assert [block["type"] for block in blocks] == ["section", "context"]
+    assert blocks[1]["elements"][0]["text"] == "<@U1> picked 2"
+
+
+def test_a_tap_payload_from_someone_else_gets_an_ephemeral() -> None:
+    adapter, inbox, timeline = _tap_adapter(MemoryPendingConfirmations(_tap_question()))
+
+    adapter.handle_choice_tap(_tap_body(user="U2"))
+
+    assert inbox.items == []
+    assert timeline == [
+        ("ephemeral", ("C1", _TAP_THREAD, "U2", "Only the person who asked can answer this."))
+    ]
+
+
+def test_an_adapter_without_confirmations_ignores_taps() -> None:
+    adapter, inbox, timeline = _tap_adapter(None)
+
+    adapter.handle_choice_tap(_tap_body())
+
+    assert (inbox.items, timeline) == ([], [])
+
+
+def test_a_typed_reply_after_a_tap_is_still_appended_as_typed() -> None:
+    adapter, inbox, _timeline = _tap_adapter(MemoryPendingConfirmations(_tap_question()))
+    adapter.handle_choice_tap(_tap_body())
+    event = {
+        "type": "message",
+        "user": "U1",
+        "channel": "C1",
+        "ts": "1718000002.000900",
+        "thread_ts": _TAP_THREAD,
+        "text": "1",
+    }
+
+    adapter.handle_event(event, "Ev900")
+
+    assert [(item.id, item.raw_text) for item in inbox.items] == [
+        (f"slack-cb-{_TAP_QUESTION_TS}-1718000001.000800", "2"),
+        ("Ev900", "1"),
+    ]
+
+
+def test_the_tap_listener_takes_only_pans_buttons_and_acks_before_handling() -> None:
+    adapter, inbox, timeline = _tap_adapter(MemoryPendingConfirmations(_tap_question()))
+    app = RecordingBoltApp()
+    adapter.register_listeners(app, "Bbot")
+    ((matcher, listener),) = app.actions.items()
+
+    assert [bool(matcher.match(action_id)) for action_id in ("pan:2", "pan:yes", "other")] == [
+        True,
+        True,
+        False,
+    ]
+    listener(lambda: timeline.append(("ack", None)), _tap_body())
+
+    assert [kind for kind, _value in timeline] == ["ack", "append", "update"]
+    assert [item.raw_text for item in inbox.items] == ["2"]

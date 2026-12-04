@@ -38,12 +38,21 @@ from pan.utils.credentials import load_credentials, load_telegram_credentials
 
 
 def build_slack_adapter(
-    config: PanConfig, clock: Clock, *, thread_map: FileThreadMap | None = None
+    config: PanConfig,
+    clock: Clock,
+    *,
+    thread_map: FileThreadMap | None = None,
+    confirmations: FilePendingConfirmations | None = None,
 ) -> SlackAdapter:
     # Loads the Slack credentials, so it raises CredentialsError (exit 12) when they are unset.
     credentials = load_credentials(config.paths.credentials)
     return BoltSlackAdapter(
-        credentials, config, FileInboxStore(config.paths.inbox), clock, thread_map=thread_map
+        credentials,
+        config,
+        FileInboxStore(config.paths.inbox),
+        clock,
+        thread_map=thread_map,
+        confirmations=confirmations,
     )
 
 
@@ -189,8 +198,11 @@ class Wiring:
             pruning.cancel()
 
     def gateway_slack_adapter(self) -> SlackAdapter:
-        # Only the gateway's adapter reads the thread map (to forward follow-ups in tied threads).
-        return build_slack_adapter(self.config, self.clock, thread_map=self.thread_map)
+        # Only the gateway's adapter reads the thread map (to forward follow-ups in tied threads)
+        # and the open questions (to take a tap on a question's button).
+        return build_slack_adapter(
+            self.config, self.clock, thread_map=self.thread_map, confirmations=self.confirmations
+        )
 
 
 def load_wiring() -> Wiring:
