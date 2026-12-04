@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,7 @@ from pan.core.events import (
     WorkKept,
 )
 from pan.core.models import AgentStatus, SessionSummary, StatusState, WorkerStatus
+from pan.frontend.slack_format import to_slack_mrkdwn
 from pan.utils.config import SESSIONS_SLACK_MAX_COUNT
 from pan.utils.text import status_label
 
@@ -497,6 +499,91 @@ def reask_text(candidate_count: int) -> str:
     if candidate_count == 1:
         return "Reply yes to send it, or anything else to cancel."
     return f"Reply {_numbers_phrase(candidate_count)} to choose, or anything else to cancel."
+
+
+# Tap-to-answer, in Slack and Telegram alike. Each button under pan's question sends
+# `pan:<choice>`, the choice being what the person would type: `yes` or `no` for one
+# candidate, a number or `none` for several (`no` and `none` already read as a decline). A
+# gateway takes a tap as that typed reply.
+CHOICE_DATA_PREFIX = "pan:"
+YES_CHOICE = "yes"
+NO_CHOICE = "no"
+NONE_CHOICE = "none"
+_CHOICE_LABELS = {YES_CHOICE: "Yes", NO_CHOICE: "No", NONE_CHOICE: "None"}
+# A tap's data: the prefix, then yes, no, none or one digit from 1 to 9. Anything else is not
+# a button pan made.
+_TAPPED_CHOICE = re.compile(rf"^{re.escape(CHOICE_DATA_PREFIX)}(yes|no|none|[1-9])$")
+# The answers to a refused tap: the question is no longer asked (answered, expired, forgotten,
+# or a newer one replaced it), or someone other than the person pan asked tapped it.
+CLOSED_QUESTION_TEXT = "This question has closed."
+NOT_THE_REQUESTER_TEXT = "Only the person who asked can answer this."
+# The Slack actions block under pan's question: this prefix, then a fingerprint of the
+# candidates, so a tap on an older question in the same thread is told from one on the
+# question pan asks now.
+_QUESTION_BLOCK_ID_PREFIX = "pan_question_"
+_QUESTION_FINGERPRINT_LENGTH = 12
+
+
+def choice_label(choice: str) -> str:
+    # What the button for `choice` shows: Yes, No, None or the number.
+    return _CHOICE_LABELS.get(choice, choice)
+
+
+def question_choices(candidate_count: int) -> list[str]:
+    # Yes and No for one candidate; 1, 2, ... and None for several.
+    if candidate_count == 1:
+        return [YES_CHOICE, NO_CHOICE]
+    return [str(number) for number in range(1, candidate_count + 1)] + [NONE_CHOICE]
+
+
+def tapped_choice(data: str | None) -> str | None:
+    # The choice a tap sends (`yes`, `no`, `none` or a digit), or None for any other data.
+    if data is None:
+        return None
+    matched = _TAPPED_CHOICE.match(data)
+    return matched.group(1) if matched is not None else None
+
+
+def question_block_id(candidate_labels: list[str]) -> str:
+    fingerprint = hashlib.sha256("\n".join(candidate_labels).encode()).hexdigest()
+    return f"{_QUESTION_BLOCK_ID_PREFIX}{fingerprint[:_QUESTION_FINGERPRINT_LENGTH]}"
+
+
+def question_blocks(candidate_labels: list[str]) -> list[dict[str, Any]]:
+    # pan's question as today's text, then a button per choice; each button's action_id and
+    # value are the data the tap sends (`pan:<choice>`).
+    buttons = [
+        {
+            "type": "button",
+            "action_id": f"{CHOICE_DATA_PREFIX}{choice}",
+            "value": f"{CHOICE_DATA_PREFIX}{choice}",
+            "text": {"type": "plain_text", "text": choice_label(choice)},
+        }
+        for choice in question_choices(len(candidate_labels))
+    ]
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": to_slack_mrkdwn(question_text(candidate_labels))},
+        },
+        {"type": "actions", "block_id": question_block_id(candidate_labels), "elements": buttons},
+    ]
+
+
+def picked_line(picker: str, choice: str) -> str:
+    return f"<@{picker}> picked {choice_label(choice)}"
+
+
+def picked_question_blocks(
+    tapped_blocks: list[dict[str, Any]], picker: str, choice: str
+) -> list[dict[str, Any]]:
+    # pan's question once tapped: its blocks without the buttons, and who picked what.
+    kept = [block for block in tapped_blocks if block.get("type") != "actions"]
+    context = {
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": picked_line(picker, choice)}],
+    }
+    return [*kept, context]
 
 
 def not_delivered_text(refusal: NotDelivered, markup: TextMarkup | None = None) -> str:

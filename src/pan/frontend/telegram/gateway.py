@@ -19,6 +19,7 @@ from pan.core.seams import (
     ThreadMap,
 )
 from pan.frontend.help import HelpRequest, parse_help_request, render_cli_help
+from pan.frontend.slack_render import tapped_choice
 from pan.frontend.telegram.adapter import (
     IncomingAttachment,
     IncomingTelegramCallback,
@@ -27,7 +28,6 @@ from pan.frontend.telegram.adapter import (
 )
 from pan.frontend.telegram.render import (
     ATTACHED_FILE_LINE,
-    CALLBACK_DATA_PREFIX,
     CLOSED_QUESTION_TOAST,
     DOWNLOAD_FAILED_REPLY,
     NEW_COMMAND_WITHOUT_REQUEST_REPLY,
@@ -64,9 +64,6 @@ _UNSUPPORTED_KINDS = frozenset(
 INBOX_ID_PREFIX = "telegram-"
 # Inbox item ids for a button tap, apart from typed messages' (`telegram-<update id>`).
 CALLBACK_INBOX_ID_PREFIX = f"{INBOX_ID_PREFIX}cb-"
-# A tap's callback data: pan's prefix, then yes, no, none or one digit from 1 to 9. Anything
-# else is not a button pan made.
-_TAPPED_CHOICE = re.compile(rf"^{re.escape(CALLBACK_DATA_PREFIX)}(yes|no|none|[1-9])$")
 # How many tapped questions the gateway remembers (in memory) to refuse a second tap on one.
 _PICKED_QUESTIONS_MAX = 500
 # The name a person may type before a request out of Slack habit, besides the bot's username.
@@ -140,14 +137,6 @@ def live_tied_conversations(thread_map: ThreadMap) -> list[Conversation]:
         for record in thread_map.records()
         if record.tied and record.status not in _ENDED_STATUSES
     ]
-
-
-def tapped_choice(data: str | None) -> str | None:
-    # The choice a tap sends (`yes`, `no`, `none` or a digit), or None for any other data.
-    if data is None:
-        return None
-    matched = _TAPPED_CHOICE.match(data)
-    return matched.group(1) if matched is not None else None
 
 
 class _TapOutcome(StrEnum):

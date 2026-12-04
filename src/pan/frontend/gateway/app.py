@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 from collections import OrderedDict
 from typing import Any
@@ -14,11 +15,13 @@ from pan.core.errors import (
     UnauthorizedSenderError,
 )
 from pan.core.models import Conversation, InboxItem, PanConfig, SlackCredentials
-from pan.core.seams import Clock, InboxStore, ThreadMap
+from pan.core.seams import Clock, InboxStore, PendingConfirmations, ThreadMap
 from pan.frontend.gateway.auth import auth_check, is_authorized
+from pan.frontend.gateway.choice_taps import ChoiceTap, SlackChoiceTaps
 from pan.frontend.gateway.slack_post import slack_post
 from pan.frontend.help import parse_help_request, render_cli_help
 from pan.frontend.slack_format import redact_block_paths, redact_paths
+from pan.frontend.slack_render import CHOICE_DATA_PREFIX
 from pan.utils.config import CODE_FENCE
 from pan.utils.logging import initialise_logger
 
@@ -56,6 +59,40 @@ def acknowledge_ignored_event(event: dict[str, Any]) -> None:
     logger.debug(f"gateway ignored event type={event.get('type', '')}")
 
 
+# The action ids of the buttons under pan's question (`pan:<choice>`, slack_render).
+_CHOICE_ACTION_ID = re.compile(rf"^{re.escape(CHOICE_DATA_PREFIX)}")
+
+
+def _text_of(mapping: Any, key: str) -> str:
+    value = mapping.get(key) if isinstance(mapping, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def choice_tap_from_body(body: dict[str, Any]) -> ChoiceTap:
+    # A block_actions payload as the fields the gateway checks; a field Slack left out reads
+    # as empty (and the tap is then dropped or refused).
+    message = body.get("message")
+    message = message if isinstance(message, dict) else {}
+    actions = body.get("actions")
+    action = actions[0] if isinstance(actions, list) and actions else {}
+    blocks = message.get("blocks")
+    thread_ts = _text_of(message, "thread_ts")
+    return ChoiceTap(
+        user=_text_of(body.get("user"), "id"),
+        channel=_text_of(body.get("channel"), "id"),
+        message_ts=_text_of(message, "ts"),
+        thread_ts=thread_ts or None,
+        from_bot=bool(_text_of(message, "bot_id")),
+        action_ts=_text_of(action, "action_ts"),
+        value=_text_of(action, "value") or None,
+        block_id=_text_of(action, "block_id") or None,
+        question_blocks=[block for block in blocks if isinstance(block, dict)]
+        if isinstance(blocks, list)
+        else [],
+        question_text=_text_of(message, "text"),
+    )
+
+
 class BoltSlackAdapter:
     def __init__(
         self,
@@ -66,6 +103,7 @@ class BoltSlackAdapter:
         *,
         web_client: WebClient | None = None,
         thread_map: ThreadMap | None = None,
+        confirmations: PendingConfirmations | None = None,
     ) -> None:
         self._config = config
         # Only the gateway's message handler reads the thread map, to tell a follow-up in a
@@ -88,6 +126,13 @@ class BoltSlackAdapter:
             web_client
             if web_client is not None
             else WebClient(token=credentials.bot_token.get_secret_value())
+        )
+        # Only the gateway's adapter takes taps on pan's question; it reads the open question
+        # from the confirmations store. An adapter built without one ignores taps.
+        self._choice_taps = (
+            SlackChoiceTaps(self, inbox_store, confirmations, clock, config.users)
+            if confirmations is not None
+            else None
         )
 
     def add_reaction(self, channel: str, ts: str, name: str) -> None:
@@ -296,6 +341,13 @@ class BoltSlackAdapter:
             return False
         return record is not None and record.tied and record.conversation == conversation
 
+    def handle_choice_tap(self, body: dict[str, Any]) -> None:
+        # A tap on a button under pan's question (a block_actions payload), after Bolt acked it.
+        if self._choice_taps is None:
+            logger.warning("gateway ignored a tap: no confirmations store")
+            return
+        self._choice_taps.handle(choice_tap_from_body(body))
+
     def start(self) -> None:  # pragma: no cover - live Socket Mode run, not unit-tested
         from slack_bolt import App
         from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -308,7 +360,8 @@ class BoltSlackAdapter:
 
     def register_listeners(self, app: Any, bot_user_id: str | None) -> None:
         # Bolt listeners on `app` (a slack_bolt App): mentions and messages go to the inbox
-        # rules above; the subscribed events pan does not use yet are acknowledged and dropped.
+        # rules above; the subscribed events pan does not use yet are acknowledged and dropped;
+        # a tap on a button under pan's question goes to handle_choice_tap.
         @app.event("app_mention")
         def _on_app_mention(event: dict[str, Any], body: dict[str, Any]) -> None:
             self.handle_event(event, body.get("event_id", ""))
@@ -320,3 +373,9 @@ class BoltSlackAdapter:
 
         for event_type in IGNORED_EVENT_TYPES:
             app.event(event_type)(acknowledge_ignored_event)
+
+        @app.action(_CHOICE_ACTION_ID)
+        def _on_choice_tap(ack: Any, body: dict[str, Any]) -> None:
+            # Acked first, well inside Slack's 3 seconds; the tap is handled after.
+            ack()
+            self.handle_choice_tap(body)

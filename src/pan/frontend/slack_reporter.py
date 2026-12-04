@@ -7,6 +7,7 @@ from pan.core.events import (
     AnswerReady,
     Event,
     PrivateDetails,
+    QuestionAsked,
     ScreenCaptured,
     SessionsListed,
     StatusChanged,
@@ -14,10 +15,13 @@ from pan.core.events import (
 from pan.core.models import TELEGRAM_PLACE_PREFIX, Conversation, SessionSummary
 from pan.core.seams import SlackAdapter
 from pan.frontend.gateway.slack_post import slack_post, slack_post_markdown, slack_post_parts
+from pan.frontend.slack_format import to_slack_mrkdwn
 from pan.frontend.slack_render import (
     LineEvent,
     line_text,
     private_details_text,
+    question_blocks,
+    question_text,
     render_sessions_for_slack,
     screen_text,
     status_blocks,
@@ -51,8 +55,11 @@ class SlackReporter:
     # The Reporter (core.seams) for a Slack thread: each event rendered by slack_render into
     # the text and blocks pan posts, and sent through the SlackAdapter. Plain lines go through
     # slack_post (INV-4); a session's answer goes as Slack markdown blocks (slack_post_markdown),
-    # falling back to slack_post when Slack refuses a block; the status message is posted as blocks or edited in place;
-    # private details and the sessions list are ephemeral, for the requester alone. A failed
+    # falling back to slack_post when Slack refuses a block; the status message is posted as
+    # blocks or edited in place; private details and the sessions list are ephemeral, for the
+    # requester alone. pan's question (QuestionAsked) is posted as blocks with a button per
+    # choice, which the gateway takes as the typed reply; asking again (ChoiceUnclear) stays a
+    # plain line. A failed
     # post raises SlackPostError, as does a conversation with no channel.
     def __init__(self, slack: SlackAdapter) -> None:
         self._slack = slack
@@ -60,7 +67,9 @@ class SlackReporter:
     def report(self, conversation: Conversation, event: Event) -> str | None:
         if isinstance(event, StatusChanged):
             return self._report_status(conversation, event)
-        if isinstance(event, LineEvent):
+        if isinstance(event, QuestionAsked):
+            self._report_question(conversation, event)
+        elif isinstance(event, LineEvent):
             slack_post(self._slack, conversation, line_text(event))
         elif isinstance(event, AnswerReady):
             slack_post_markdown(self._slack, conversation, event.text)
@@ -109,6 +118,19 @@ class SlackReporter:
                 return None
         return self._slack.post_blocks(
             conversation.slack_channel(), conversation.id, blocks, fallback_text
+        )
+
+    def _report_question(self, conversation: Conversation, question: QuestionAsked) -> None:
+        # The fallback text is the question as a plain line would show it (slack_post's mrkdwn).
+        self._slack.post_blocks(
+            conversation.slack_channel(),
+            conversation.id,
+            question_blocks(question.candidate_labels),
+            to_slack_mrkdwn(question_text(question.candidate_labels)),
+        )
+        logger.info(
+            f"question posted with buttons conversation={conversation.key} "
+            f"candidates={len(question.candidate_labels)}"
         )
 
     def _report_sessions(self, conversation: Conversation, listed: SessionsListed) -> None:

@@ -31,6 +31,7 @@ from pan.core.events import (
     WorkKept,
 )
 from pan.core.models import AgentStatus, Conversation, SessionRole, SessionSummary, StatusState
+from pan.frontend.slack_render import question_block_id
 from pan.frontend.slack_reporter import SlackReporter, thread_permalinks
 
 # Each event's exact Slack output: the user-visible contract the backend's events turn into.
@@ -56,14 +57,6 @@ _DESK_ENDED_TEXT = (
 @pytest.mark.parametrize(
     "event, expected_text",
     [
-        (
-            QuestionAsked(candidate_labels=["pan-login (folder login)"]),
-            "Send this to pan-login (folder login)? Reply yes.",
-        ),
-        (
-            QuestionAsked(candidate_labels=["pan-a", "pan-b", "pan-c"]),
-            "Which session? Reply 1, 2 or 3:\n1. pan-a\n2. pan-b\n3. pan-c",
-        ),
         (ChoiceUnclear(candidate_count=1), "Reply yes to send it, or anything else to cancel."),
         (ChoiceUnclear(candidate_count=2), "Reply 1 or 2 to choose, or anything else to cancel."),
         (
@@ -219,8 +212,6 @@ _DESK_ENDED_TEXT = (
         ),
     ],
     ids=[
-        "question-one-candidate",
-        "question-several-candidates",
         "choice-unclear-one",
         "choice-unclear-several",
         "thread-not-tied",
@@ -260,6 +251,56 @@ def test_a_line_event_is_posted_as_one_message_in_the_thread(
 
     assert slack.posts == [("C0TEST", _THREAD, expected_text)]
     assert (returned, slack.status_posts, slack.ephemerals) == (None, [], [])
+
+
+def _button(choice: str, label: str) -> dict[str, Any]:
+    return {
+        "type": "button",
+        "action_id": f"pan:{choice}",
+        "value": f"pan:{choice}",
+        "text": {"type": "plain_text", "text": label},
+    }
+
+
+@pytest.mark.parametrize(
+    "labels, expected_text, expected_buttons",
+    [
+        (
+            ["pan-login (folder login)"],
+            "Send this to pan-login (folder login)? Reply yes.",
+            [_button("yes", "Yes"), _button("no", "No")],
+        ),
+        (
+            ["pan-a", "pan-b", "pan-c"],
+            "Which session? Reply 1, 2 or 3:\n1. pan-a\n2. pan-b\n3. pan-c",
+            [_button("1", "1"), _button("2", "2"), _button("3", "3"), _button("none", "None")],
+        ),
+        (
+            ["fix <a> & b"],
+            "Send this to fix &lt;a&gt; &amp; b? Reply yes.",
+            [_button("yes", "Yes"), _button("no", "No")],
+        ),
+    ],
+    ids=["one-candidate", "several-candidates", "escaped-label"],
+)
+def test_a_question_is_posted_as_its_text_with_a_button_per_choice(
+    labels: list[str], expected_text: str, expected_buttons: list[dict[str, Any]]
+) -> None:
+    slack, returned = _report(QuestionAsked(candidate_labels=labels))
+
+    (post,) = slack.status_posts
+    assert (post.channel, post.thread_ts, post.text) == ("C0TEST", _THREAD, expected_text)
+    section, actions = post.blocks
+    assert section == {"type": "section", "text": {"type": "mrkdwn", "text": expected_text}}
+    assert actions["type"] == "actions"
+    assert actions["block_id"] == question_block_id(labels)
+    assert actions["elements"] == expected_buttons
+    assert (returned, slack.posts, slack.ephemerals) == (None, [], [])
+
+
+def test_questions_with_other_candidates_get_other_block_ids() -> None:
+    assert question_block_id(["pan-a", "pan-b"]) != question_block_id(["pan-b", "pan-a"])
+    assert question_block_id(["pan-a"]) == question_block_id(["pan-a"])
 
 
 def _status(**updates: object) -> StatusChanged:
