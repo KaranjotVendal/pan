@@ -131,6 +131,12 @@ class PrivateMessageError(PanError): ...
 class DiscardNotRequestedError(PanError): ...
 
 
+# `pan interrupt` was asked for, but the person's message pan recorded for --item is not the
+# thread requester's own `interrupt` (a Slack Stop click, or typed). Nothing was pressed; pan
+# says in the thread that only the person who started the session can interrupt it.
+class InterruptNotRequestedError(PanError): ...
+
+
 # `pan confirm --choice` with no reply from the requester in the thread since pan last asked
 # (`pan inbox drain` marks the question answered), or a reply that declines or does not hold
 # the chosen number. Nothing was sent or posted.

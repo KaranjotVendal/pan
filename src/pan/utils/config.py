@@ -191,6 +191,11 @@ TELEGRAM_COMMANDS: tuple[tuple[str, str], ...] = (
     ("help", "What pan can do"),
 )
 
+# Slack drops an agent session's processing status to active after an hour unless it is sent
+# again; with slack.agent_sessions on, the Slack gateway re-sends it this often for every
+# session pan recorded as working (and once when it starts).
+AGENT_SESSION_REFRESH_INTERVAL_SECONDS = 45 * 60
+
 # pan's status message in a thread shows the task as a short label, cut to this many characters.
 STATUS_LABEL_MAX_LENGTH = 80
 
@@ -237,6 +242,8 @@ what you want in your own words, for example:
   check                      post the tied session's latest answer here
   what's running             list live sessions, sent only to you
   forget                     untie this thread (the session keeps running)
+  interrupt                  stop the tied session's current step (Slack's Stop button
+                             does the same); the session stays open
   done [--discard]           close pan's session for this thread and remove its
                              worktree and branch; kept if it has uncommitted files or
                              unpushed commits; done --discard (the whole message) closes

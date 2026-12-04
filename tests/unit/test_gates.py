@@ -11,12 +11,14 @@ from pan.backend.gates import (
     newest_drained_item,
     refuse_x_source,
     require_discard_request,
+    require_interrupt_request,
     require_named_target,
     require_requesters_message,
 )
 from pan.core.errors import (
     CredentialsError,
     DiscardNotRequestedError,
+    InterruptNotRequestedError,
     NoExactMatchError,
     PanError,
     ReportError,
@@ -324,3 +326,58 @@ def test_require_discard_request_allows_the_requesters_done_discard(raw_text: st
     )
 
     assert opener.events() == []
+
+
+_NOT_ALLOWED = ThreadNotice(reason=ThreadNoticeReason.INTERRUPT_NOT_ALLOWED)
+
+
+@pytest.mark.parametrize(
+    "item, record",
+    [
+        (None, _record()),
+        (_item("interrupt"), None),
+        (_item("interrupt"), _record(requester=None)),
+        (_item("interrupt", author="U000OTHER"), _record()),
+        (_item("stop"), _record()),
+        (_item("<@U000BOT> interrupt it and then fix the tests"), _record()),
+    ],
+    ids=[
+        "no-item",
+        "no-thread-record",
+        "thread-without-requester",
+        "not-the-requester",
+        "stop-is-not-interrupt",
+        "more-than-interrupt",
+    ],
+)
+def test_require_interrupt_request_refuses_what_the_requester_did_not_send(
+    item: InboxItem | None, record: ThreadRecord | None
+) -> None:
+    opener = _ReporterOpener()
+
+    with pytest.raises(InterruptNotRequestedError):
+        require_interrupt_request(item, record, conversation=_CONVERSATION, open_reporter=opener)
+
+    assert opener.events() == [_NOT_ALLOWED]
+
+
+@pytest.mark.parametrize(
+    "raw_text",
+    ["interrupt", "<@U000BOT> Interrupt", "  interrupt\n"],
+    ids=["click", "typed", "spaced"],
+)
+def test_require_interrupt_request_allows_the_requesters_interrupt(raw_text: str) -> None:
+    opener = _ReporterOpener()
+
+    require_interrupt_request(
+        _item(raw_text), _record(), conversation=_CONVERSATION, open_reporter=opener
+    )
+
+    assert opener.events() == []
+
+
+def test_an_interrupt_refusal_stands_when_its_notice_cannot_be_posted() -> None:
+    opener = _ReporterOpener(open_error=CredentialsError("no credentials"))
+
+    with pytest.raises(InterruptNotRequestedError):
+        require_interrupt_request(None, _record(), conversation=_CONVERSATION, open_reporter=opener)

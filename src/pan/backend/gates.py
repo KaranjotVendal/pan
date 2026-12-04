@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from pan.backend.directive import asks_to_discard, names_selector
+from pan.backend.directive import asks_to_discard, asks_to_interrupt, names_selector
 from pan.core.errors import (
     CredentialsError,
     DiscardNotRequestedError,
+    InterruptNotRequestedError,
     NoExactMatchError,
     PanError,
     ReportError,
@@ -129,17 +130,49 @@ def require_discard_request(
         raise refusal
 
 
-def _refuse_unusable_item(
-    open_reporter: OpenReporter, conversation: Conversation, error: PanError
-) -> NoReturn:
-    # Says so in the thread (MESSAGE_UNUSABLE names no session or path, so it is safe in any
-    # thread), so a refusal is never silent, then raises `error`. A reporter that cannot be
-    # built (CredentialsError) or a failed post is only logged: the refusal and its exit code
-    # stand either way.
-    try:
-        open_reporter().report(
-            conversation, ThreadNotice(reason=ThreadNoticeReason.MESSAGE_UNUSABLE)
+def require_interrupt_request(
+    item: InboxItem | None,
+    record: ThreadRecord | None,
+    *,
+    conversation: Conversation,
+    open_reporter: OpenReporter,
+) -> None:
+    """Allow pan interrupt only on the thread requester's own message that is exactly
+    `interrupt` (a Slack Stop click, or typed); otherwise InterruptNotRequestedError (exit 45),
+    after saying in the thread that only the person who started the session can interrupt
+    it."""
+    requester = record.requester if record is not None else None
+    if (
+        item is None
+        or requester is None
+        or item.author != requester
+        or not asks_to_interrupt(item.raw_text)
+    ):
+        logger.info(f"interrupt refused conversation={conversation.key}")
+        _refuse_unusable_item(
+            open_reporter,
+            conversation,
+            InterruptNotRequestedError(
+                f"interrupt refused for thread {conversation.id}: "
+                "its requester did not send interrupt"
+            ),
+            reason=ThreadNoticeReason.INTERRUPT_NOT_ALLOWED,
         )
+
+
+def _refuse_unusable_item(
+    open_reporter: OpenReporter,
+    conversation: Conversation,
+    error: PanError,
+    *,
+    reason: ThreadNoticeReason = ThreadNoticeReason.MESSAGE_UNUSABLE,
+) -> NoReturn:
+    # Says so in the thread (`reason` names no session or path, so it is safe in any thread),
+    # so a refusal is never silent, then raises `error`. A reporter that cannot be built
+    # (CredentialsError) or a failed post is only logged: the refusal and its exit code stand
+    # either way.
+    try:
+        open_reporter().report(conversation, ThreadNotice(reason=reason))
     except (CredentialsError, ReportError) as e:
         logger.warning(
             f"could not post the refusal conversation={conversation.key}: {type(e).__name__}"

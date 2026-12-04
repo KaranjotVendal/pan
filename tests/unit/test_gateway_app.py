@@ -14,6 +14,7 @@ from telegram_fakes import MemoryPendingConfirmations
 
 from pan.core.errors import SlackMarkdownRejectedError, SlackPostError
 from pan.core.models import (
+    AgentSessionStatus,
     ConfirmationCandidate,
     Conversation,
     InboxItem,
@@ -81,6 +82,12 @@ class FakeWebClient:
         if self.permalink_error is not None:
             raise self.permalink_error
         return self.permalink_response
+
+    def api_call(self, api_method: str, *, json: dict[str, Any]) -> dict[str, Any]:
+        if self.post_error is not None:
+            raise self.post_error
+        self._timeline.append(("api_call", (api_method, json)))
+        return {"ok": True}
 
 
 class FakeInbox:
@@ -813,8 +820,13 @@ def test_listeners_acknowledge_the_unused_subscribed_events_only() -> None:
 
     adapter.register_listeners(app, "Bbot")
 
-    assert set(app.listeners) == {"app_mention", "message", *IGNORED_EVENT_TYPES}
-    assert "agent_session_stopped" not in app.listeners
+    assert set(app.listeners) == {
+        "app_mention",
+        "message",
+        "agent_session_stopped",
+        *IGNORED_EVENT_TYPES,
+    }
+    assert "agent_session_stopped" not in IGNORED_EVENT_TYPES
     for event_type in IGNORED_EVENT_TYPES:
         assert app.listeners[event_type] is acknowledge_ignored_event
 
@@ -994,3 +1006,107 @@ def test_the_tap_listener_takes_only_pans_buttons_and_acks_before_handling() -> 
 
     assert [kind for kind, _value in timeline] == ["ack", "append", "update"]
     assert [item.raw_text for item in inbox.items] == ["2"]
+
+
+@pytest.mark.parametrize("status", list(AgentSessionStatus))
+def test_set_session_status_calls_agents_sessions_set_status(status: AgentSessionStatus) -> None:
+    adapter, _client, _inbox, timeline = _make_adapter(_ALLOWED_USERS)
+
+    adapter.set_session_status("C1", "1718000000.000200", status)
+
+    assert timeline == [
+        (
+            "api_call",
+            (
+                "agents.sessions.setStatus",
+                {"channel_id": "C1", "thread_ts": "1718000000.000200", "status": status.value},
+            ),
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SlackApiError("refused", {"ok": False, "error": "not_allowed"}),
+        URLError("connection reset"),
+    ],
+    ids=["api-error", "transport-error"],
+)
+def test_set_session_status_failure_becomes_slack_post_error(error: Exception) -> None:
+    adapter, client, _inbox, _timeline = _make_adapter(_ALLOWED_USERS)
+    client.post_error = error
+
+    with pytest.raises(SlackPostError):
+        adapter.set_session_status("C1", "1718000000.000200", AgentSessionStatus.PROCESSING)
+
+
+# Slack's Stop button (agent_session_stopped) becomes the typed word `interrupt`.
+def _stopped_event(user: str = "U1", channel: str = _TEST_CHANNEL) -> dict[str, Any]:
+    return {
+        "type": "agent_session_stopped",
+        "user": user,
+        "channel": channel,
+        "thread_ts": _TEST_THREAD_TS,
+        "event_ts": "1700000001.000300",
+    }
+
+
+def test_a_stop_click_in_a_tied_thread_becomes_an_interrupt_item(tmp_path: Path) -> None:
+    adapter, inbox = _forwarding_adapter(_thread_map(tmp_path, "tied"))
+    app = RecordingBoltApp()
+    adapter.register_listeners(app, "Bbot")
+
+    app.listeners["agent_session_stopped"](_stopped_event(), {"event_id": "EvStop1"})
+
+    (item,) = inbox.items
+    assert (item.id, item.author, item.raw_text) == ("EvStop1", "U1", "interrupt")
+    assert item.conversation == Conversation.slack(_TEST_THREAD_TS, _TEST_CHANNEL)
+    assert (item.is_thread_reply, item.mentioned) == (True, True)
+    assert item.received_at == _FIXED_NOW
+
+
+@pytest.mark.parametrize(
+    "event, thread_state",
+    [
+        (_stopped_event(user="U_stranger"), "tied"),
+        (_stopped_event(), "unknown"),
+        (_stopped_event(), "untied"),
+        (_stopped_event(), "tied-elsewhere"),
+        (_stopped_event(), "unreadable"),
+    ],
+    ids=["sender-not-allowed", "unknown-thread", "untied-thread", "other-channel", "unreadable"],
+)
+def test_a_stop_click_is_dropped_unless_allowed_and_tied(
+    tmp_path: Path, event: dict[str, Any], thread_state: str
+) -> None:
+    timeline: list[tuple[str, Any]] = []
+    inbox = FakeInbox(timeline)
+    adapter = BoltSlackAdapter(
+        _credentials(),
+        _config(_ALLOWED_USERS),
+        inbox,
+        FakeClock(),
+        web_client=FakeWebClient(timeline),
+        thread_map=_thread_map(tmp_path, thread_state),
+    )
+
+    adapter.handle_session_stopped(event, "EvStop1")
+
+    assert (inbox.items, timeline) == ([], [])
+
+
+def test_a_stop_click_adds_no_reaction(tmp_path: Path) -> None:
+    timeline: list[tuple[str, Any]] = []
+    adapter = BoltSlackAdapter(
+        _credentials(),
+        _config(_ALLOWED_USERS),
+        FakeInbox(timeline),
+        FakeClock(),
+        web_client=FakeWebClient(timeline),
+        thread_map=_thread_map(tmp_path, "tied"),
+    )
+
+    adapter.handle_session_stopped(_stopped_event(), "EvStop1")
+
+    assert [kind for kind, _value in timeline] == ["append"]

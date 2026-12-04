@@ -9,6 +9,31 @@ as it works.
 
 ### Added
 
+- Slack agent session status, behind the new config flag `slack.agent_sessions` (default
+  false; off, nothing changes). `SlackReporter` sets the thread's agent session status on every
+  `StatusChanged` through the new `SlackAdapter.set_session_status` (`agents.sessions.setStatus`
+  with `channel_id`, `thread_ts`, `status`): Working `processing`, Waiting for you `suspended`,
+  Finished and Stopped `active`, Closed `closed` (`AGENT_SESSION_STATUS_FOR_STATE` in
+  `frontend/gateway/agent_sessions.py`). Best effort: a failure is logged without values and the
+  status message still posts. The Slack gateway (`Wiring.run_slack_gateway`) re-sends
+  `processing` at start and every 45 minutes (`AGENT_SESSION_REFRESH_INTERVAL_SECONDS`) for each
+  tied Slack thread whose record is SPAWNING or RUNNING (`refresh_processing_sessions`, which
+  reads the thread map only), so Slack's one-hour timeout does not drop it.
+- Slack's Stop button interrupts the session. The gateway handles `agent_session_stopped`
+  (no longer unhandled): after `auth_check` (a refused sender is dropped) and only in a thread
+  tied in the thread map, it appends an inbox item `interrupt` from the person who pressed it
+  (`is_thread_reply` and `mentioned` true, the envelope's event id, no :eyes:). New
+  `pan interrupt --thread --channel --item` (`session_control.interrupt_thread`) presses the
+  stop key through the new `TerminalHost.interrupt` (`hc interrupt`), marks the record idle,
+  edits the status message to Finished and posts "Interrupted <name>; the session is still
+  open." It never removes the terminal or worktree, and does not refuse a busy session. Its
+  `--item` gate (`gates.require_interrupt_request`) needs the thread requester's newest drained
+  message to be exactly `interrupt`, else it posts "Only the person who started this session
+  can interrupt it." and exits 45 (new `InterruptNotRequestedError`). A thread from X exits 35,
+  a session pan did not start 25, a session with no live terminal 22, an untied thread 14, each
+  with a line in the thread. The orchestrating skill runs it for an item that is exactly
+  `interrupt`; a typed `stop` keeps its meaning.
+
 - Session answers in Slack as a `markdown` block. `AnswerReady` (a session's answer, the Stop hook
   in reply-in-Slack mode, `check`, and `pan post`) goes through `slack_post_markdown`
   (`frontend/gateway/slack_post.py`) and the new `SlackAdapter.post_markdown`: one

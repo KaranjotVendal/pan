@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from pan.core.events import Event
 from pan.core.models import (
+    AgentSessionStatus,
     BranchStatus,
     Conversation,
     InboxItem,
@@ -53,6 +54,12 @@ class SlackAdapter(Protocol):
 
     # A message's link (chat.getPermalink); None when Slack cannot give one.
     def permalink(self, channel: str, ts: str) -> str | None: ...
+
+    # Slack's agent session status in the thread (agents.sessions.setStatus). Raises
+    # SlackPostError on any failure.
+    def set_session_status(
+        self, channel: str, thread_ts: str, status: AgentSessionStatus
+    ) -> None: ...
 
     def start(self) -> None: ...
 
@@ -257,6 +264,10 @@ class TerminalHost(Protocol):
 
     # Kill then remove; a terminal that is already gone counts as removed.
     def remove(self, terminal: str) -> None: ...
+
+    # Press the program's stop key (Escape for Claude Code): it stops its current step and
+    # keeps running. Raises TerminalGoneError when the terminal does not exist.
+    def interrupt(self, terminal: str) -> None: ...
 
 
 class ProjectMapSource(Protocol):

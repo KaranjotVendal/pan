@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from pan.core.errors import SlackPostError
+from pan.core.models import AgentSessionStatus
 
 
 class StatusPost:
@@ -20,7 +21,9 @@ class RecordingSlack:
     # ephemeral messages in `ephemerals` as (channel, thread, user, text). `permalinks` holds
     # the links `permalink` returns, by message ts. Session answers posted as markdown blocks are
     # in `markdown_posts` as (channel, thread, markdown, fallback). Set `update_error`,
-    # `post_blocks_error`, `markdown_error` or `ephemeral_error` to make that call fail.
+    # `post_blocks_error`, `markdown_error` or `ephemeral_error` to make that call fail. Agent
+    # session statuses set (agents.sessions.setStatus) are in `session_statuses` as (channel,
+    # thread, status); set `session_status_error` to make that call fail.
     def __init__(self) -> None:
         self.posts: list[tuple[str, str, str]] = []
         self.status_posts: list[StatusPost] = []
@@ -31,6 +34,8 @@ class RecordingSlack:
         self.update_error: SlackPostError | None = None
         self.post_blocks_error: SlackPostError | None = None
         self.ephemeral_error: SlackPostError | None = None
+        self.session_statuses: list[tuple[str, str, AgentSessionStatus]] = []
+        self.session_status_error: SlackPostError | None = None
         # Message links by message ts; a ts not listed has no link.
         self.permalinks: dict[str, str] = {}
         self._next_ts = 0
@@ -69,6 +74,11 @@ class RecordingSlack:
 
     def permalink(self, channel: str, ts: str) -> str | None:
         return self.permalinks.get(ts)
+
+    def set_session_status(self, channel: str, thread_ts: str, status: AgentSessionStatus) -> None:
+        if self.session_status_error is not None:
+            raise self.session_status_error
+        self.session_statuses.append((channel, thread_ts, status))
 
     def start(self) -> None:  # pragma: no cover
         raise NotImplementedError

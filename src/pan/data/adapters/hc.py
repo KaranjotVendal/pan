@@ -192,6 +192,12 @@ class ShellHcAdapter:
             return
         logger.info(f"hc remove terminal={terminal}")
 
+    def interrupt(self, terminal: str) -> None:
+        # `hc interrupt` presses the program's stop key and waits briefly to report what it
+        # did; the terminal keeps running. A gone terminal raises TerminalGoneError.
+        self._run(["interrupt", "--json", terminal])
+        logger.info(f"hc interrupt terminal={terminal}")
+
     def _run(self, args: list[str]) -> dict[str, Any]:
         command = [_HC, *args]
         subcommand = args[0]

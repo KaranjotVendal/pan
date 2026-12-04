@@ -30,6 +30,7 @@ from pan.core.errors import (
     GitWorktreeError,
     NoExactMatchError,
     NotPanSessionError,
+    ReportError,
     SessionBusyError,
     TargetAmbiguousError,
     TargetBlockedError,
@@ -457,6 +458,83 @@ def _publish_stopped(
         state=StatusState.STOPPED,
         clock=clock,
     )
+
+
+def interrupt_thread(
+    *,
+    conversation: Conversation,
+    thread_map: ThreadMap,
+    terminal_host: TerminalHost,
+    reporter: Reporter,
+    clock: Clock,
+) -> None:
+    """Press the stop key in the tied session's terminal (Slack's Stop button): the session
+    stops its current step and stays open, so the thread stays tied and a follow-up still
+    reaches it. The status message says Finished. A busy session is interrupted all the same;
+    that is the point. Never removes the terminal or the worktree. Says so in the thread and
+    raises ThreadNotFoundError (exit 14) for a thread that is not tied, NotPanSessionError
+    (exit 25) for a session pan did not start, TerminalGoneError (exit 22) when the session's
+    terminal is not running."""
+    record = thread_map.get(conversation)
+    if record is None or not record.tied:
+        _report_best_effort(
+            reporter, conversation, ThreadNotice(reason=ThreadNoticeReason.THREAD_NOT_TIED)
+        )
+        raise ThreadNotFoundError(f"no tied session for thread {conversation.id}")
+    if not record.started_by_pan:
+        _report_best_effort(
+            reporter,
+            conversation,
+            SessionNotice(
+                reason=SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION,
+                session_name=record.terminal_name,
+            ),
+        )
+        raise NotPanSessionError(
+            f"{record.terminal_name} was not started by pan, so pan never interrupts it"
+        )
+    not_running = SessionNotice(
+        reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name=record.terminal_name
+    )
+    terminal = _live_terminal(terminal_host, record) if record.terminal_address else None
+    if terminal is None:
+        _report_best_effort(reporter, conversation, not_running)
+        raise TerminalGoneError(f"{record.terminal_name} has no live terminal")
+    try:
+        terminal_host.interrupt(terminal.address)
+    except TerminalGoneError:
+        _report_best_effort(reporter, conversation, not_running)
+        raise
+    logger.info(
+        f"interrupt conversation={conversation.key} terminal={terminal.address} "
+        f"was={terminal.agent_status}"
+    )
+    # The stop key ends the turn without the Stop hook, so pan records the turn as over.
+    thread_map.update_status(conversation, WorkerStatus.IDLE, session_name=record.terminal_name)
+    publish_status(
+        reporter=reporter,
+        thread_map=thread_map,
+        record=record,
+        state=StatusState.FINISHED,
+        clock=clock,
+    )
+    _report_best_effort(
+        reporter,
+        conversation,
+        SessionNotice(reason=SessionNoticeReason.INTERRUPTED, session_name=record.terminal_name),
+    )
+
+
+def _report_best_effort(
+    reporter: Reporter, conversation: Conversation, event: ThreadNotice | SessionNotice
+) -> None:
+    # A notice whose loss changes nothing pan did: a failed post is only logged.
+    try:
+        reporter.report(conversation, event)
+    except (CredentialsError, ReportError) as e:
+        logger.warning(
+            f"could not post a notice conversation={conversation.key}: {type(e).__name__}"
+        )
 
 
 def _session_terminal(terminal_host: TerminalHost, record: ThreadRecord) -> Terminal | None:

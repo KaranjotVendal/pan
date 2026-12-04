@@ -155,6 +155,17 @@ class StatusState(StrEnum):
     STOPPED = "stopped"
 
 
+class AgentSessionStatus(StrEnum):
+    # Slack's own state for an agent session in a thread (agents.sessions.setStatus), shown
+    # next to pan's status message when slack.agent_sessions is on. Slack shows its Stop
+    # button only while the session is PROCESSING, and drops PROCESSING to ACTIVE after an
+    # hour unless it is sent again.
+    PROCESSING = "processing"
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    CLOSED = "closed"
+
+
 class AgentStatus(StrEnum):
     # hc's OSC 7501 agent status vocabulary, modeled as a closed set so the reconcile
     # compares typed values rather than raw strings. NONE is a program that reports no
@@ -570,6 +581,9 @@ class TelegramCredentials(BaseModel, frozen=True):
 
 class SlackConfig(BaseModel, frozen=True):
     socket_mode: bool = True
+    # Also set Slack's agent session status in each thread (Working with a Stop button,
+    # Waiting, Ready, Closed). Off: pan never calls agents.sessions.setStatus.
+    agent_sessions: bool = False
 
 
 class TelegramButton(BaseModel, frozen=True):

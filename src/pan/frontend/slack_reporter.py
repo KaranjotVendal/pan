@@ -14,6 +14,7 @@ from pan.core.events import (
 )
 from pan.core.models import TELEGRAM_PLACE_PREFIX, Conversation, SessionSummary
 from pan.core.seams import SlackAdapter
+from pan.frontend.gateway.agent_sessions import AGENT_SESSION_STATUS_FOR_STATE
 from pan.frontend.gateway.slack_post import slack_post, slack_post_markdown, slack_post_parts
 from pan.frontend.slack_format import to_slack_mrkdwn
 from pan.frontend.slack_render import (
@@ -59,10 +60,12 @@ class SlackReporter:
     # blocks or edited in place; private details and the sessions list are ephemeral, for the
     # requester alone. pan's question (QuestionAsked) is posted as blocks with a button per
     # choice, which the gateway takes as the typed reply; asking again (ChoiceUnclear) stays a
-    # plain line. A failed
-    # post raises SlackPostError, as does a conversation with no channel.
-    def __init__(self, slack: SlackAdapter) -> None:
+    # plain line. With `agent_sessions` (config slack.agent_sessions), each status also sets
+    # Slack's own agent session status in the thread, best effort. A failed post raises
+    # SlackPostError, as does a conversation with no channel.
+    def __init__(self, slack: SlackAdapter, *, agent_sessions: bool = False) -> None:
         self._slack = slack
+        self._agent_sessions = agent_sessions
 
     def report(self, conversation: Conversation, event: Event) -> str | None:
         if isinstance(event, StatusChanged):
@@ -92,6 +95,8 @@ class SlackReporter:
         # Edited in place when the event names a posted message; when it names none, or the
         # edit fails (deleted, too old), posted anew and its ts returned. No message text is
         # logged (INV-9).
+        if self._agent_sessions:
+            self._set_session_status(conversation, status)
         blocks = status_blocks(
             status.state,
             session_name=status.session_name,
@@ -119,6 +124,20 @@ class SlackReporter:
         return self._slack.post_blocks(
             conversation.slack_channel(), conversation.id, blocks, fallback_text
         )
+
+    def _set_session_status(self, conversation: Conversation, status: StatusChanged) -> None:
+        # Best effort: Slack's session status is extra, so a failure is logged and the status
+        # message is still posted.
+        session_status = AGENT_SESSION_STATUS_FOR_STATE[status.state]
+        try:
+            self._slack.set_session_status(
+                conversation.slack_channel(), conversation.id, session_status
+            )
+        except SlackPostError as e:
+            logger.warning(
+                f"agent session status not set conversation={conversation.key} "
+                f"status={session_status}: {type(e).__name__}"
+            )
 
     def _report_question(self, conversation: Conversation, question: QuestionAsked) -> None:
         # The fallback text is the question as a plain line would show it (slack_post's mrkdwn).
