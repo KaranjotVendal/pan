@@ -185,7 +185,7 @@ def test_post_sends_to_the_conversations_own_source(
     assert [(sent.chat_id, sent.reply_to, sent.text) for sent in telegram.sent] == [
         (OWNER_CHAT_ID, 100, "Which repo?")
     ]
-    assert slack.posts == [("C000TEST", "1700000000.000100", "Which repo?")]
+    assert slack.markdown_texts() == ["Which repo?"]
 
 
 def _drain_telegram_item(config: PanConfig, text: str, item_id: str = "telegram-1") -> None:

@@ -8,7 +8,11 @@ from pydantic import ValidationError
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from pan.core.errors import SlackPostError, UnauthorizedSenderError
+from pan.core.errors import (
+    SlackMarkdownRejectedError,
+    SlackPostError,
+    UnauthorizedSenderError,
+)
 from pan.core.models import Conversation, InboxItem, PanConfig, SlackCredentials
 from pan.core.seams import Clock, InboxStore, ThreadMap
 from pan.frontend.gateway.auth import auth_check, is_authorized
@@ -26,6 +30,30 @@ _EYES = "eyes"
 _FORWARDED_SUBTYPES = frozenset({"file_share", "thread_broadcast"})
 # How many threads the gateway remembers accepting an @pan mention in (oldest dropped first).
 _MENTIONED_THREADS_LIMIT = 500
+_MARKDOWN_BLOCK_TYPE = "markdown"
+# Slack error codes that mean the markdown block itself was refused (invalid_blocks,
+# invalid_blocks_format, too_many_blocks, msg_too_long, ...), not the post as a whole.
+_BLOCK_REJECTION_MARKERS = ("block", "too_long")
+# Events the app subscribes to (slack/manifest.yaml) that pan does not use yet. The gateway
+# acknowledges them and does nothing, so Bolt does not log them as unhandled and Slack does not
+# send them again.
+IGNORED_EVENT_TYPES = ("app_home_opened", "app_context_changed", "agent_session_title_changed")
+
+
+def _slack_error_code(error: SlackApiError) -> str:
+    response = getattr(error, "response", None)
+    code = response.get("error") if response is not None else None
+    return code if isinstance(code, str) else ""
+
+
+def _is_block_rejection(error_code: str) -> bool:
+    return any(marker in error_code for marker in _BLOCK_REJECTION_MARKERS)
+
+
+def acknowledge_ignored_event(event: dict[str, Any]) -> None:
+    # An event pan subscribes to but does not use yet: acknowledged (Bolt acks once the
+    # listener returns) and dropped, with only its type logged.
+    logger.debug(f"gateway ignored event type={event.get('type', '')}")
 
 
 class BoltSlackAdapter:
@@ -95,6 +123,23 @@ class BoltSlackAdapter:
         if not isinstance(message_ts, str) or not message_ts:
             raise SlackPostError(f"Slack returned no message ts for thread {thread_ts}")
         return message_ts
+
+    def post_markdown(self, channel: str, thread_ts: str, markdown: str, fallback: str) -> None:
+        # The markdown is sent as the session wrote it, with local paths cut first (markdown
+        # links `[label](/Users/...)` included). An error naming the blocks or the length means
+        # Slack refused the block itself, so the caller can post the text the old way.
+        blocks = [{"type": _MARKDOWN_BLOCK_TYPE, "text": redact_paths(markdown)}]
+        try:
+            self._client.chat_postMessage(
+                channel=channel, thread_ts=thread_ts, blocks=blocks, text=redact_paths(fallback)
+            )
+        except SlackApiError as error:
+            error_code = _slack_error_code(error)
+            if _is_block_rejection(error_code):
+                raise SlackMarkdownRejectedError(
+                    f"Slack refused the markdown block in thread {thread_ts}: {error_code}"
+                ) from error
+            raise SlackPostError(f"failed to post markdown to thread {thread_ts}") from error
 
     def update_message(
         self, channel: str, ts: str, blocks: list[dict[str, Any]], text: str
@@ -256,8 +301,14 @@ class BoltSlackAdapter:
         from slack_bolt.adapter.socket_mode import SocketModeHandler
 
         app = App(client=self._client)
-        bot_user_id = self._client.auth_test().get("user_id")
+        self.register_listeners(app, self._client.auth_test().get("user_id"))
+        handler = SocketModeHandler(app, self._app_token.get_secret_value())
+        logger.info("gateway starting socket mode")
+        handler.start()
 
+    def register_listeners(self, app: Any, bot_user_id: str | None) -> None:
+        # Bolt listeners on `app` (a slack_bolt App): mentions and messages go to the inbox
+        # rules above; the subscribed events pan does not use yet are acknowledged and dropped.
         @app.event("app_mention")
         def _on_app_mention(event: dict[str, Any], body: dict[str, Any]) -> None:
             self.handle_event(event, body.get("event_id", ""))
@@ -267,6 +318,5 @@ class BoltSlackAdapter:
             if self.should_forward_message(event, bot_user_id):
                 self.handle_event(event, body.get("event_id", ""))
 
-        handler = SocketModeHandler(app, self._app_token.get_secret_value())
-        logger.info("gateway starting socket mode")
-        handler.start()
+        for event_type in IGNORED_EVENT_TYPES:
+            app.event(event_type)(acknowledge_ignored_event)

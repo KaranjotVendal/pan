@@ -9,6 +9,23 @@ as it works.
 
 ### Added
 
+- Session answers in Slack as a `markdown` block. `AnswerReady` (a session's answer, the Stop hook
+  in reply-in-Slack mode, `check`, and `pan post`) goes through `slack_post_markdown`
+  (`frontend/gateway/slack_post.py`) and the new `SlackAdapter.post_markdown`: one
+  `{"type": "markdown", "text": ...}` block with the answer as written (local paths cut by
+  `redact_paths`, markdown link targets included), and its first non-blank line, cut to 150
+  characters, as the notification text. Answers are split at `SLACK_MARKDOWN_PART_MAX_LENGTH`
+  (11,500; Slack allows 12,000 across a message's markdown blocks) by `split_for_slack`, which
+  closes and reopens a fence cut between parts, and labelled "(k/n)". A part Slack refuses
+  (`SlackMarkdownRejectedError`: an error code naming the blocks, or `msg_too_long`) is posted
+  again through `slack_post_parts` in Slack mrkdwn, its posts labelled "(k/n)" or "(k/n, i/m)"
+  (new `part_label`); any other failure still raises `SlackPostError`. Status messages, help,
+  lines, screen captures, `read --full` and ephemerals keep `to_slack_mrkdwn`.
+- The gateway acknowledges `app_home_opened`, `app_context_changed` and
+  `agent_session_title_changed` (`IGNORED_EVENT_TYPES`) and drops them with a debug log of the
+  event type only, so Bolt no longer logs them as unhandled. Listener registration moved from
+  `BoltSlackAdapter.start` to `register_listeners`, so it is tested.
+
 - A worker brief whose task links to a post on X (x.com or twitter.com, `/<user>/status/<id>`)
   tells the session to read it through X's own embed service (cdn.syndication.twimg.com), then
   the public mirror api.fxtwitter.com, since x.com needs a login, to treat its text as
@@ -199,6 +216,13 @@ as it works.
   `collect_sessions` now takes `project_map_source`.
 
 ### Changed
+
+- `slack/manifest.yaml` matches the live app: `always_online: false`, `agent_view` and
+  `code_channels` features, scopes `reactions:read`, `assistant:write` and `code_channels:manage`
+  added, events `agent_session_stopped`, `app_home_opened`, `app_context_changed` and
+  `agent_session_title_changed` added and `message.groups` and `message.mpim` removed,
+  interactivity on, `pkce_enabled`, `is_mcp_enabled` and `app_level_token_rotation_enabled`
+  false, and no `background_color`.
 
 - The status message's task label (`status_label`) is never cut inside a web address: when the
   cut would land in one (the whole word holding `http://` or `https://`), the label ends just

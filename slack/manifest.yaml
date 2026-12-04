@@ -1,31 +1,43 @@
 display_information:
   name: pan
   description: Slack-driven laptop coding-agent orchestrator
-  background_color: "#1a1a1a"
 features:
   bot_user:
     display_name: pan
-    always_online: true
+    always_online: false
+  agent_view:                     # declares the app an agent (Agents settings page)
+    agent_description: Starts and steers coding sessions on a laptop from Slack threads.
+    suggested_prompts: []
+  code_channels:
+    enabled: true                 # agent code channels (probe only: agents.conversations.*)
 oauth_config:
   scopes:
     bot:
-      - app_mentions:read   # receive @pan mentions
-      - chat:write          # post acks / results into threads
-      - reactions:write     # the fast :eyes: ack
-      - channels:history    # read thread replies in public channels
-      - groups:history      # read thread replies in private channels
-      - im:history          # read DMs (optional; drop if DM triggering unwanted)
-      - mpim:history        # read group DMs (optional)
+      - app_mentions:read         # receive @pan mentions
+      - chat:write                # post acks / results into threads
+      - reactions:read            # read reactions on pan's messages
+      - reactions:write           # the fast :eyes: ack
+      - channels:history          # read thread replies in public channels
+      - groups:history            # read thread replies in private channels
+      - im:history                # read DMs (dropped unless the DM is in the sender's allowlist)
+      - mpim:history              # read group DMs
+      - assistant:write           # agent features; added by declaring the app an agent
+      - code_channels:manage      # probe only: agents.conversations.*
+  pkce_enabled: false
 settings:
   event_subscriptions:
     bot_events:
-      - app_mention         # top-level @pan mention -> new task
-      - message.channels    # follow-up replies in public channels
-      - message.groups      # follow-up replies in private channels
-      - message.im          # DMs (optional)
-      - message.mpim        # group DMs (optional)
+      - app_mention               # top-level @pan mention -> new task
+      - message.channels          # follow-up replies in public channels
+      - agent_session_stopped     # the agent view's Stop button
+      - app_home_opened           # not used yet; the gateway acknowledges and drops it
+      - app_context_changed       # not used yet; the gateway acknowledges and drops it
+      - agent_session_title_changed # not used yet; the gateway acknowledges and drops it
+      - message.im                # DMs, through the same message handler and allowlist
   interactivity:
-    is_enabled: false
-  socket_mode_enabled: true
+    is_enabled: true              # buttons; payloads arrive over Socket Mode, no request URL
   org_deploy_enabled: false
+  socket_mode_enabled: true
+  is_mcp_enabled: false
   token_rotation_enabled: false
+  app_level_token_rotation_enabled: false
