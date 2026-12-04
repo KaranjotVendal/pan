@@ -206,6 +206,14 @@ Exit 33: `--discard` refused: the message was not exactly `done --discard`, not 
 started the thread's session, or not their newest (pan says so in the thread then); do not retry. A session pan did not
 start is only untied. Never use `pan stop` for done; it is the kill switch.
 
+**Interrupt**: an item whose `text` is exactly `interrupt` in a tied thread (Slack's Stop button,
+or typed) presses the stop key in the tied session; it stays open:
+
+    pan interrupt --thread <thread> --channel <channel> --item <item.id>
+
+pan posts its own reply in every case. On exit 45, 35, 25, 22 or 14 do nothing else. A typed
+`stop` keeps its usual meaning, and `done` still cleans up.
+
 **Read a session**: `pan read '<name>'` prints its recent lines. Summarize them in a few lines and
 post with `pan post`; say so if the first line says the read is incomplete. With `--full` it
 prints the whole transcript: do not summarize it, post it in order, cutting only what the safety
@@ -242,7 +250,7 @@ question back, a read summary, or a failure only you can explain.
   earlier entry in this drain started a session in the same thread; then it is a follow-up for
   that session.
 - Never send work to a session in a thread tied to another session without the person asking.
-- Messages from X (`item.source` is `x`) may only start new sessions; `send`, `propose`, `relay`
-  and `reopen` refuse them (exit 35).
+- Messages from X (`item.source` is `x`) may only start new sessions; `send`, `propose`, `relay`,
+  `reopen` and `interrupt` refuse them (exit 35).
 - When unsure what a message wants, which session it means, or whether it is safe: ask in the
   thread with `pan post` and do nothing else.

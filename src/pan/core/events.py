@@ -84,6 +84,8 @@ class ThreadNoticeReason(StrEnum):
     MESSAGE_UNUSABLE = "message_unusable"
     # A project's orchestrator ended its turn without handing the thread to a stream.
     NO_STREAM_PICKED = "no_stream_picked"
+    # `pan interrupt` refused: the message is not the thread requester's own `interrupt`.
+    INTERRUPT_NOT_ALLOWED = "interrupt_not_allowed"
 
 
 class ThreadNotice(BaseModel, frozen=True):
@@ -103,6 +105,10 @@ class SessionNoticeReason(StrEnum):
     PROPOSED_SESSION_GONE = "proposed_session_gone"
     # The orchestrator a thread was handed to has ended; `session_name` is the project.
     PROJECT_ORCHESTRATOR_ENDED = "project_orchestrator_ended"
+    # `pan interrupt` pressed the session's stop key; the session is still open.
+    INTERRUPTED = "interrupted"
+    NOT_INTERRUPTED_DESK_SESSION = "not_interrupted_desk_session"
+    NOT_INTERRUPTED_NOT_RUNNING = "not_interrupted_not_running"
 
 
 class SessionNotice(BaseModel, frozen=True):

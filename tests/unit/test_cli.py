@@ -32,6 +32,7 @@ from pan.core.errors import (
     GitWorktreeError,
     HandoffTargetNotFoundError,
     InboxError,
+    InterruptNotRequestedError,
     NoExactMatchError,
     NotAwaitingHandoffError,
     NotPanSessionError,
@@ -46,6 +47,7 @@ from pan.core.errors import (
     TargetBlockedError,
     TargetInOtherProjectError,
     TargetNotFoundError,
+    TelegramPostError,
     TerminalGoneError,
     TerminalHostError,
     TerminalNameTakenError,
@@ -990,6 +992,8 @@ def _terminal_host_with(*terminals: Any) -> FakeTerminalHost:
         (HandoffTargetNotFoundError("x"), 38),
         (TargetInOtherProjectError("x"), 39),
         (ProjectMapUnavailableError("x"), 40),
+        (TelegramPostError("x"), 44),
+        (InterruptNotRequestedError("x"), 45),
         (PanError("x"), 1),
     ],
 )
@@ -1683,6 +1687,7 @@ def _send_to(selector: str, *extra_args: str) -> list[str]:
     ]
 
 
+_INTERRUPT = ["interrupt", "--thread", _GATE_THREAD, "--channel", "C000TEST"]
 _FOLLOW_UP = ["send", "--thread", _GATE_THREAD, "--channel", "C000TEST", "--task", "more"]
 _PROPOSE = [
     "propose",
@@ -1795,6 +1800,8 @@ def test_send_command_to_a_session_refuses_without_the_persons_recorded_message(
         (["relay", "pan-7", "hi", *_RELAY_IN_THREAD, "--item", "Ev1"], False, True),
         (["reopen", "--thread", _GATE_THREAD, "--task", "more"], False, True),
         (["reopen", "--thread", _GATE_THREAD, "--task", "more", "--item", "Ev1"], True, False),
+        ([*_INTERRUPT, "--item", "Ev1"], True, False),
+        ([*_INTERRUPT, "--item", "Ev1"], False, True),
     ],
     ids=[
         "send-to-item-from-x",
@@ -1807,6 +1814,8 @@ def test_send_command_to_a_session_refuses_without_the_persons_recorded_message(
         "relay-thread-from-x",
         "reopen-thread-from-x",
         "reopen-item-from-x",
+        "interrupt-item-from-x",
+        "interrupt-thread-from-x",
     ],
 )
 def test_x_threads_never_reach_an_existing_session(
@@ -1829,6 +1838,7 @@ def test_x_threads_never_reach_an_existing_session(
         "propose_sessions",
         "relay_to_session",
         "reopen_worker",
+        "interrupt_thread",
     ):
         monkeypatch.setattr(cli, name, lambda **kwargs: pytest.fail("must not reach a session"))
 
@@ -2655,3 +2665,76 @@ def test_handoff_types_the_task_and_the_note_into_the_stream(
     assert typed.endswith(
         "fix the login page\n\nFrom the atlas orchestrator: use the staging database"
     )
+
+
+def test_interrupt_command_presses_the_stop_key_for_the_requesters_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    _tie_gate_thread(
+        config,
+        status=WorkerStatus.RUNNING,
+        status_message_ts="1700000000.000900",
+        status_label="fix the bug",
+    )
+    _drained(config, "interrupt")
+    terminal_host = _use_terminal_host(
+        monkeypatch,
+        _terminal_host_with(
+            make_terminal("t12", name="pan-task", agent_status=AgentStatus.WORKING)
+        ),
+    )
+    slack = _use_slack(monkeypatch)
+
+    exit_code = _main_exit_code(monkeypatch, [*_INTERRUPT, "--item", "Ev1"])
+
+    assert exit_code == 0
+    assert terminal_host.interrupted == ["t12"]
+    assert terminal_host.removed == []
+    assert [(ts, text) for _channel, ts, _blocks, text in slack.status_updates] == [
+        ("1700000000.000900", "Finished: fix the bug")
+    ]
+    assert slack.texts() == ["Interrupted pan-task; the session is still open."]
+    kept = FileThreadMap(config.paths.threads, SystemClock()).get(
+        Conversation.slack(_GATE_THREAD, "C000TEST")
+    )
+    assert kept is not None
+    assert (kept.tied, kept.status) == (True, WorkerStatus.IDLE)
+
+
+@pytest.mark.parametrize(
+    "drained_kwargs, item_args, later_text",
+    [
+        ({}, [], None),
+        ({}, ["--item", "Ev9"], None),
+        ({"author": "U000OTHER"}, ["--item", "Ev1"], None),
+        ({"channel": "C000OTHER"}, ["--item", "Ev1"], None),
+        ({}, ["--item", "Ev1"], "<@U000BOT> never mind"),
+        ({"raw_text": "stop"}, ["--item", "Ev1"], None),
+    ],
+    ids=["no-item", "unknown-item", "not-the-requester", "other-channel", "not-newest", "stop"],
+)
+def test_interrupt_command_refuses_what_the_requester_did_not_send(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    drained_kwargs: dict[str, Any],
+    item_args: list[str],
+    later_text: str | None,
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    _tie_gate_thread(config, status=WorkerStatus.RUNNING)
+    raw_text = drained_kwargs.pop("raw_text", "interrupt")
+    _drained(config, raw_text, **drained_kwargs)
+    if later_text is not None:
+        _drained(config, later_text, event_id="Ev2")
+    terminal_host = _use_terminal_host(
+        monkeypatch, _terminal_host_with(make_terminal("t12", name="pan-task"))
+    )
+    slack = _use_slack(monkeypatch)
+
+    exit_code = _main_exit_code(monkeypatch, [*_INTERRUPT, *item_args])
+
+    assert exit_code == 45  # InterruptNotRequestedError
+    assert terminal_host.interrupted == []
+    assert slack.texts() == ["Only the person who started this session can interrupt it."]
+    assert slack.status_updates == []

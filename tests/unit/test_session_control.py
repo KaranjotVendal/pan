@@ -20,6 +20,7 @@ from pan.backend.session_control import (
     follow_up_to_session,
     forget_thread,
     from_source_text,
+    interrupt_thread,
     send_to_session,
     stop_thread,
 )
@@ -32,6 +33,7 @@ from pan.core.errors import (
     NotPanSessionError,
     PanError,
     SessionBusyError,
+    SlackPostError,
     TargetBlockedError,
     TerminalGoneError,
     ThreadNotFoundError,
@@ -62,6 +64,7 @@ from pan.core.models import (
     ReplyMode,
     StatusState,
     TerminalRead,
+    TerminalState,
     ThreadRecord,
     ThreadSource,
     WorkerStatus,
@@ -1948,3 +1951,155 @@ def test_stop_thread_never_stops_a_session_pan_did_not_start(tmp_path: Path) -> 
 def test_stop_thread_without_a_record_raises(tmp_path: Path) -> None:
     with pytest.raises(ThreadNotFoundError):
         _stop(_thread_map(tmp_path), _host(), RecordingReporter())
+
+
+# `pan interrupt`: Slack's Stop button (or a typed `interrupt`) presses the stop key in the
+# session's terminal; the session stays open.
+
+
+def _interrupt(
+    thread_map: FileThreadMap, terminal_host: FakeTerminalHost, reporter: RecordingReporter
+) -> None:
+    interrupt_thread(
+        conversation=_OLD_CONVERSATION,
+        thread_map=thread_map,
+        terminal_host=terminal_host,
+        reporter=reporter,
+        clock=FixedClock(),
+    )
+
+
+def _tied_map(tmp_path: Path, record: ThreadRecord) -> FileThreadMap:
+    thread_map = FileThreadMap(tmp_path / "threads.json", FixedClock())
+    thread_map.tie(record)
+    return thread_map
+
+
+@pytest.mark.parametrize("agent_status", [AgentStatus.WORKING, AgentStatus.IDLE])
+def test_interrupt_thread_presses_the_stop_key_and_keeps_the_session_open(
+    tmp_path: Path, agent_status: AgentStatus
+) -> None:
+    thread_map = _tied_map(
+        tmp_path,
+        _record(
+            status=WorkerStatus.RUNNING,
+            status_message_ts="1700000000.000900",
+            status_label="fix the bug",
+        ),
+    )
+    terminal_host = _host(make_terminal("t7", name="pan-7", agent_status=agent_status))
+    reporter = RecordingReporter()
+
+    _interrupt(thread_map, terminal_host, reporter)
+
+    assert terminal_host.interrupted == ["t7"]
+    assert terminal_host.removed == []
+    assert "t7" in terminal_host.terminals
+    kept = thread_map.get(_OLD_CONVERSATION)
+    assert kept is not None
+    assert (kept.tied, kept.status) == (True, WorkerStatus.IDLE)
+    assert [
+        (status.status_message_id, status.state, status.label)
+        for status in reporter.of_type(StatusChanged)
+    ] == [("1700000000.000900", StatusState.FINISHED, "fix the bug")]
+    assert _line_events(reporter) == [
+        SessionNotice(reason=SessionNoticeReason.INTERRUPTED, session_name="pan-7")
+    ]
+
+
+@pytest.mark.parametrize(
+    "terminal_host, terminal_address",
+    [
+        (_host(), "t7"),
+        (_host(make_terminal("t7", name="pan-7", state=TerminalState.FINISHED)), "t7"),
+        (_host(make_terminal("t7", name="pan-other")), "t7"),
+        (_host(make_terminal("t7", name="pan-7")), ""),
+    ],
+    ids=["gone", "finished", "address-reused", "never-launched"],
+)
+def test_interrupt_thread_without_a_live_terminal_says_so_and_raises(
+    tmp_path: Path, terminal_host: FakeTerminalHost, terminal_address: str
+) -> None:
+    thread_map = _tied_map(
+        tmp_path, _record(status=WorkerStatus.RUNNING, terminal_address=terminal_address)
+    )
+    reporter = RecordingReporter()
+
+    with pytest.raises(TerminalGoneError):
+        _interrupt(thread_map, terminal_host, reporter)
+
+    assert terminal_host.interrupted == []
+    assert reporter.events() == [
+        SessionNotice(reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name="pan-7")
+    ]
+
+
+def test_interrupt_thread_whose_terminal_ends_meanwhile_says_so_and_raises(
+    tmp_path: Path,
+) -> None:
+    thread_map = _tied_map(tmp_path, _record(status=WorkerStatus.RUNNING))
+    terminal_host = _host(make_terminal("t7", name="pan-7"))
+    terminal_host.errors["interrupt"] = TerminalGoneError("not found")
+    reporter = RecordingReporter()
+
+    with pytest.raises(TerminalGoneError):
+        _interrupt(thread_map, terminal_host, reporter)
+
+    assert reporter.events() == [
+        SessionNotice(reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name="pan-7")
+    ]
+    kept = thread_map.get(_OLD_CONVERSATION)
+    assert kept is not None
+    assert kept.status is WorkerStatus.RUNNING
+
+
+def test_interrupt_thread_never_interrupts_a_session_pan_did_not_start(tmp_path: Path) -> None:
+    thread_map = _tied_map(
+        tmp_path, _record(terminal_name="desk-api", terminal_address="t9", started_by_pan=False)
+    )
+    terminal_host = _host(make_terminal("t9", name="desk-api"))
+    reporter = RecordingReporter()
+
+    with pytest.raises(NotPanSessionError):
+        _interrupt(thread_map, terminal_host, reporter)
+
+    assert terminal_host.interrupted == []
+    kept = thread_map.get(_OLD_CONVERSATION)
+    assert kept is not None
+    assert kept.tied is True
+    assert reporter.events() == [
+        SessionNotice(
+            reason=SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION, session_name="desk-api"
+        )
+    ]
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["no-record", "untied"])
+def test_interrupt_thread_in_an_untied_thread_says_so_and_raises(
+    tmp_path: Path, tied: bool
+) -> None:
+    thread_map = _tied_map(tmp_path, _record()) if tied else _thread_map(tmp_path)
+    if tied:
+        thread_map.untie(_OLD_CONVERSATION)
+    terminal_host = _host(make_terminal("t7", name="pan-7"))
+    reporter = RecordingReporter()
+
+    with pytest.raises(ThreadNotFoundError):
+        _interrupt(thread_map, terminal_host, reporter)
+
+    assert terminal_host.interrupted == []
+    assert reporter.events() == [_NOT_TIED]
+
+
+def test_interrupt_thread_still_interrupts_when_nothing_can_be_posted(tmp_path: Path) -> None:
+    thread_map = _tied_map(tmp_path, _record(status=WorkerStatus.RUNNING))
+    terminal_host = _host(make_terminal("t7", name="pan-7"))
+    reporter = RecordingReporter()
+    reporter.error = SlackPostError("down")
+
+    _interrupt(thread_map, terminal_host, reporter)
+
+    assert terminal_host.interrupted == ["t7"]
+    kept = thread_map.get(_OLD_CONVERSATION)
+    assert kept is not None
+    assert kept.status is WorkerStatus.IDLE

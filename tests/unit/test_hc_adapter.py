@@ -352,3 +352,20 @@ def test_missing_hc_binary_raises_hc_error(monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(HcError):
         ShellHcAdapter().send("t9", "hello")
+
+
+def test_interrupt_presses_the_stop_key_in_the_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _install_runner(monkeypatch, [_ok({"terminal": "t42", "effect": "stopped"})])
+
+    ShellHcAdapter().interrupt("t42")
+
+    assert calls == [["hc", "interrupt", "--json", "t42"]]
+
+
+def test_interrupt_on_a_gone_terminal_raises_terminal_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_runner(monkeypatch, [_hc_error("not_found", 3)])
+
+    with pytest.raises(TerminalGoneError):
+        ShellHcAdapter().interrupt("t42")

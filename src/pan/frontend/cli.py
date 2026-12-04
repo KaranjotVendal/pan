@@ -25,6 +25,7 @@ from pan.backend.gates import (
     newest_drained_item,
     refuse_x_source,
     require_discard_request,
+    require_interrupt_request,
     require_named_target,
     require_requesters_message,
 )
@@ -44,6 +45,7 @@ from pan.backend.session_control import (
     done_thread,
     follow_up_to_session,
     forget_thread,
+    interrupt_thread,
     send_to_session,
     stop_thread,
 )
@@ -62,6 +64,7 @@ from pan.core.errors import (
     GitWorktreeError,
     HandoffTargetNotFoundError,
     InboxError,
+    InterruptNotRequestedError,
     NoExactMatchError,
     NotAwaitingHandoffError,
     NotPanSessionError,
@@ -177,6 +180,7 @@ _EXIT_CODES: dict[type[PanError], int] = {
     TargetInOtherProjectError: 39,
     ProjectMapUnavailableError: 40,
     TelegramPostError: 44,
+    InterruptNotRequestedError: 45,
 }
 
 
@@ -193,7 +197,7 @@ def _exit_code_for(error: PanError) -> int:
 @app.command()
 def gateway() -> None:
     """Run the always-on Bolt Socket Mode gateway (blocking; launchd-supervised)."""
-    load_wiring().gateway_slack_adapter().start()
+    load_wiring().run_slack_gateway()
 
 
 @app.command("telegram-gateway")
@@ -1190,6 +1194,40 @@ def stop(thread: str = typer.Option(..., "--thread")) -> None:
         clock=wiring.clock,
     )
     typer.echo(f"stopped {thread}")
+
+
+@app.command()
+def interrupt(
+    thread: str = typer.Option(..., "--thread"),
+    channel: str = typer.Option(..., "--channel", help="the channel, or tg:<chat> for Telegram"),
+    item: str | None = typer.Option(
+        None, "--item", help="the inbox item id (item.id) of the person's interrupt"
+    ),
+) -> None:
+    """Press the stop key in the thread's tied session (Slack's Stop button): it stops its
+    current step and stays open; the status message says Finished and the thread says it was
+    interrupted. Interrupts a busy session too. Never removes the terminal or the worktree.
+    Needs --item: the thread requester's newest message pan drained in this thread, exactly
+    interrupt; otherwise nothing is pressed, pan says only the person who started the session
+    can interrupt it, and it exits 45. A thread from X exits 35, a session pan did not start
+    25, a session with no live terminal 22; each says so in the thread."""
+    wiring = load_wiring()
+    refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
+    conversation = conversation_for(thread, channel)
+    require_interrupt_request(
+        newest_drained_item(wiring.drained_log, item, conversation),
+        wiring.thread_map.get(conversation),
+        conversation=conversation,
+        open_reporter=lambda: wiring.reporter_for(conversation),
+    )
+    interrupt_thread(
+        conversation=conversation,
+        thread_map=wiring.thread_map,
+        terminal_host=wiring.terminal_host,
+        reporter=wiring.reporter_for(conversation),
+        clock=wiring.clock,
+    )
+    typer.echo(f"interrupted {thread}")
 
 
 @app.command()

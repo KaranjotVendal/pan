@@ -65,6 +65,8 @@ def clean_message(raw_text: str) -> str:
 # appears as a whole word or phrase, any letter case: letters, digits, `_` and `-` on either
 # side make it part of a longer word, so "ocr" is not named by "ocr-action".
 _DONE_DISCARD_WORDS = ("done", "--discard")
+# The gateway writes a Slack Stop click as this word (and the person may type it).
+_INTERRUPT_WORD = "interrupt"
 # A reply that turns pan's question down: it starts with one of these words, or holds one of
 # these phrases anywhere.
 _DECLINE_START = re.compile(r"^(?:no|n|nope|nah|cancel|stop|none|neither|nothing)\b", re.IGNORECASE)
@@ -98,6 +100,11 @@ def asks_to_discard(request_text: str) -> bool:
     # The whole message is `done --discard`, any letter case and spacing (a phone's `—discard`
     # is read as `--discard`).
     return tuple(clean_message(request_text).lower().split()) == _DONE_DISCARD_WORDS
+
+
+def asks_to_interrupt(request_text: str) -> bool:
+    # The whole message is `interrupt`, any letter case: Slack's Stop button, or typed.
+    return clean_message(request_text).lower().split() == [_INTERRUPT_WORD]
 
 
 def is_decline(answer_text: str) -> bool:

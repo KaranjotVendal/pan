@@ -26,6 +26,7 @@ from pan.data.drained import FileDrainedLog, drained_log_path
 from pan.data.inbox import FileInboxStore
 from pan.data.reply_index import FileReplyIndex, reply_index_path
 from pan.data.threadmap import FileThreadMap
+from pan.frontend.gateway.agent_sessions import refresh_processing_sessions
 from pan.frontend.gateway.app import BoltSlackAdapter
 from pan.frontend.slack_reporter import SlackReporter
 from pan.frontend.telegram.adapter import BotApiTelegramAdapter
@@ -33,7 +34,11 @@ from pan.frontend.telegram.gateway import TelegramGateway, live_tied_conversatio
 from pan.frontend.telegram.reporter import TelegramReporter
 from pan.frontend.watcher import PeriodicSweep
 from pan.utils.clock import SystemClock
-from pan.utils.config import ATTACHMENT_PRUNE_INTERVAL_SECONDS, load_config
+from pan.utils.config import (
+    AGENT_SESSION_REFRESH_INTERVAL_SECONDS,
+    ATTACHMENT_PRUNE_INTERVAL_SECONDS,
+    load_config,
+)
 from pan.utils.credentials import load_credentials, load_telegram_credentials
 
 
@@ -116,7 +121,7 @@ class Wiring:
     @cached_property
     def slack_reporter(self) -> Reporter:
         # Built (with the Slack adapter) on first use.
-        return SlackReporter(self.slack)
+        return SlackReporter(self.slack, agent_sessions=self.config.slack.agent_sessions)
 
     @cached_property
     def telegram_reporter(self) -> Reporter:
@@ -196,6 +201,31 @@ class Wiring:
             adapter.run_polling(gateway.handle_message, gateway.handle_callback)
         finally:
             pruning.cancel()
+
+    def start_agent_session_refresh(self, slack: SlackAdapter) -> PeriodicSweep | None:
+        # With slack.agent_sessions on: send Slack PROCESSING again for every working session
+        # now and every AGENT_SESSION_REFRESH_INTERVAL_SECONDS after, so a long task keeps its
+        # Working state (and its Stop button) past Slack's one-hour timeout. None when off.
+        if not self.config.slack.agent_sessions:
+            return None
+
+        def refresh() -> None:
+            refresh_processing_sessions(slack, self.thread_map)
+
+        refresh()
+        refreshing = PeriodicSweep(refresh, AGENT_SESSION_REFRESH_INTERVAL_SECONDS)
+        refreshing.start()
+        return refreshing
+
+    def run_slack_gateway(self) -> None:  # pragma: no cover - live Socket Mode run
+        # `pan gateway`: Socket Mode, plus the agent session refresh when it is on.
+        adapter = self.gateway_slack_adapter()
+        refreshing = self.start_agent_session_refresh(adapter)
+        try:
+            adapter.start()
+        finally:
+            if refreshing is not None:
+                refreshing.cancel()
 
     def gateway_slack_adapter(self) -> SlackAdapter:
         # Only the gateway's adapter reads the thread map (to forward follow-ups in tied threads)

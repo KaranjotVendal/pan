@@ -14,7 +14,13 @@ from pan.core.errors import (
     SlackPostError,
     UnauthorizedSenderError,
 )
-from pan.core.models import Conversation, InboxItem, PanConfig, SlackCredentials
+from pan.core.models import (
+    AgentSessionStatus,
+    Conversation,
+    InboxItem,
+    PanConfig,
+    SlackCredentials,
+)
 from pan.core.seams import Clock, InboxStore, PendingConfirmations, ThreadMap
 from pan.frontend.gateway.auth import auth_check, is_authorized
 from pan.frontend.gateway.choice_taps import ChoiceTap, SlackChoiceTaps
@@ -28,6 +34,12 @@ from pan.utils.logging import initialise_logger
 logger = initialise_logger(__name__)
 
 _EYES = "eyes"
+# Slack's agent session status method (not wrapped by slack_sdk yet, so called by name).
+_SET_SESSION_STATUS_METHOD = "agents.sessions.setStatus"
+# The event Slack sends when someone presses Stop on pan's agent session in a thread, and the
+# word the gateway writes to the inbox for it: the orchestrator reads it like a typed one.
+_SESSION_STOPPED_EVENT = "agent_session_stopped"
+INTERRUPT_TEXT = "interrupt"
 # Message subtypes that are still a person's reply: one with an attachment, and one also sent
 # to the channel. Every other subtype (edits, deletes, joins, ...) is not a new message.
 _FORWARDED_SUBTYPES = frozenset({"file_share", "thread_broadcast"})
@@ -221,6 +233,50 @@ class BoltSlackAdapter:
             return None
         return link
 
+    def set_session_status(self, channel: str, thread_ts: str, status: AgentSessionStatus) -> None:
+        # Any failure, an API error or a transport one, is a SlackPostError: the caller treats
+        # the session status as best effort.
+        try:
+            self._client.api_call(
+                _SET_SESSION_STATUS_METHOD,
+                json={"channel_id": channel, "thread_ts": thread_ts, "status": status.value},
+            )
+        except Exception as error:
+            raise SlackPostError(
+                f"failed to set the agent session status in thread {thread_ts}: "
+                f"{type(error).__name__}"
+            ) from error
+
+    def handle_session_stopped(self, event: dict[str, Any], event_id: str) -> None:
+        # Slack's Stop button on pan's agent session (agent_session_stopped, acked by Bolt).
+        # Like a typed reply: a sender the allowlist refuses is dropped silently, and only a
+        # thread tied in the thread map counts. It becomes the inbox item `interrupt`, from
+        # the person who pressed it; the orchestrator decides what it means. No :eyes:, as
+        # there is no message to react to.
+        slack_user = _text_of(event, "user")
+        channel = _text_of(event, "channel")
+        thread_ts = _text_of(event, "thread_ts")
+        try:
+            auth_check(slack_user, channel, self._config.users)
+        except UnauthorizedSenderError:
+            logger.warning(f"dropped unauthorized stop id={event_id} channel={channel}")
+            return
+        if not thread_ts or not self._is_tied_thread(channel, thread_ts):
+            logger.info(f"gateway ignored a stop in an untied thread id={event_id}")
+            return
+        self._inbox.append(
+            InboxItem(
+                id=event_id,
+                author=slack_user,
+                conversation=Conversation.slack(thread_ts, channel),
+                is_thread_reply=True,
+                raw_text=INTERRUPT_TEXT,
+                received_at=self._clock.now(),
+                mentioned=True,
+            )
+        )
+        logger.info(f"gateway appended a stop id={event_id} channel={channel}")
+
     def handle_event(self, event: dict[str, Any], event_id: str) -> None:
         slack_user = event.get("user", "")
         channel = event.get("channel", "")
@@ -360,7 +416,7 @@ class BoltSlackAdapter:
 
     def register_listeners(self, app: Any, bot_user_id: str | None) -> None:
         # Bolt listeners on `app` (a slack_bolt App): mentions and messages go to the inbox
-        # rules above; the subscribed events pan does not use yet are acknowledged and dropped;
+        # rules above, a Stop click to handle_session_stopped; the subscribed events pan does not use yet are acknowledged and dropped;
         # a tap on a button under pan's question goes to handle_choice_tap.
         @app.event("app_mention")
         def _on_app_mention(event: dict[str, Any], body: dict[str, Any]) -> None:
@@ -370,6 +426,10 @@ class BoltSlackAdapter:
         def _on_message(event: dict[str, Any], body: dict[str, Any]) -> None:
             if self.should_forward_message(event, bot_user_id):
                 self.handle_event(event, body.get("event_id", ""))
+
+        @app.event(_SESSION_STOPPED_EVENT)
+        def _on_session_stopped(event: dict[str, Any], body: dict[str, Any]) -> None:
+            self.handle_session_stopped(event, body.get("event_id", ""))
 
         for event_type in IGNORED_EVENT_TYPES:
             app.event(event_type)(acknowledge_ignored_event)

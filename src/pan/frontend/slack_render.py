@@ -421,6 +421,9 @@ _THREAD_NOTICE_TEMPLATES: dict[ThreadNoticeReason, str] = {
     ThreadNoticeReason.NOT_SENT: NOT_SENT_REPLY,
     ThreadNoticeReason.MESSAGE_UNUSABLE: UNUSABLE_ITEM_REPLY,
     ThreadNoticeReason.NO_STREAM_PICKED: _NO_STREAM_PICKED_TEMPLATE,
+    ThreadNoticeReason.INTERRUPT_NOT_ALLOWED: (
+        "Only the person who started this session can interrupt it."
+    ),
 }
 
 # Each takes the session's name as {name}, and {mention} and {quote} as above.
@@ -454,6 +457,13 @@ _SESSION_NOTICE_TEMPLATES: dict[SessionNoticeReason, str] = {
     SessionNoticeReason.PROJECT_ORCHESTRATOR_ENDED: (
         "The {name} orchestrator has ended. Name a session with {quote}{mention}to <name>{quote} "
         "or start fresh with {quote}{mention}new: <your text>{quote}."
+    ),
+    SessionNoticeReason.INTERRUPTED: "Interrupted {name}; the session is still open.",
+    SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION: (
+        "pan did not start {name}, so it never interrupts it."
+    ),
+    SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING: (
+        "{name} is not running; there is nothing to interrupt."
     ),
 }
 

@@ -44,7 +44,7 @@ def make_terminal(
 class FakeTerminalHost:
     # An in-memory TerminalHost. `terminals` maps address -> Terminal; `labels` maps address ->
     # its labels for `list_terminals` filtering. `errors` maps an operation name ("run",
-    # "send", "read", "get", "list") to an error it raises.
+    # "send", "read", "get", "list", "interrupt") to an error it raises.
     terminals: dict[str, Terminal] = field(default_factory=dict)
     labels: dict[str, dict[str, str]] = field(default_factory=dict)
     errors: dict[str, TerminalHostError] = field(default_factory=dict)
@@ -55,6 +55,7 @@ class FakeTerminalHost:
     sent: list[tuple[str, str]] = field(default_factory=list)
     reads: list[tuple[str, int]] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    interrupted: list[str] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
 
     def add(self, terminal: Terminal, labels: dict[str, str] | None = None) -> Terminal:
@@ -115,3 +116,9 @@ class FakeTerminalHost:
         for address, found in list(self.terminals.items()):
             if terminal in (found.address, found.name):
                 del self.terminals[address]
+
+    def interrupt(self, terminal: str) -> None:
+        self.timeline.append("interrupt")
+        if "interrupt" in self.errors:
+            raise self.errors["interrupt"]
+        self.interrupted.append(terminal)

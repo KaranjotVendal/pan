@@ -114,6 +114,9 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
   dropped before it reaches the inbox. `channels: ["*"]` allows all channels.
 - `share` is no longer read: `pan share` is removed (share links to the Telegram bot instead). A
   config that still has it loads, with a warning naming the key; delete it.
+- `slack.agent_sessions` (default `false`): also show Slack's own agent session status in each
+  thread (see [What Slack shows](#what-slack-shows)). Leave it off for a workspace or app
+  without agent sessions; off, pan behaves exactly as before.
 - Run `pan config show` to print the resolved config with the credentials masked.
 
 ### Project map (herdrmap)
@@ -328,7 +331,7 @@ lid open, or expect the machine to sleep.
 
 | Command | What it does |
 | --- | --- |
-| `pan gateway` | Run the always-on Bolt Socket Mode gateway (blocking). |
+| `pan gateway` | Run the always-on Bolt Socket Mode gateway (blocking). With `slack.agent_sessions` on it also sends Slack `processing` again for every working session at start and every 45 minutes. |
 | `pan telegram-gateway` | Run the always-on Telegram gateway: long polling for the owner's messages to pan's bot (blocking). Exit 11 without the config's `telegram` section, 12 without the bot token. |
 | `pan telegram whoami` | Print the user ids that sent pan's bot a message, for `telegram.owner_user_id`. Accepts none of the messages. |
 | `pan watcher` | Run the inbox watcher that nudges the orchestrator (blocking). Every 15 seconds it also checks threads handed to a project (`pan send --project`) and says once in each whose orchestrator ended its turn without picking a stream. |
@@ -356,6 +359,7 @@ lid open, or expect the machine to sleep.
 | `pan relay <target> <message> --thread … --channel … --item …` | Send a message into a live terminal (address, name, or Herdr app label). The target must be named in the sender's newest message in the thread (`--item`), else exit 28; a thread from X exits 35. |
 | `pan read <target> [--full]` | Print a terminal's recent output, or the full transcript. |
 | `pan stop --thread …` | Kill switch: kill and remove the worker's terminal, mark the thread FAILED and edit its status message to Stopped. Refuses for a session pan did not start: it only unties the thread. |
+| `pan interrupt --thread … --channel … --item …` | Press the stop key in the thread's tied session (Slack's Stop button, or a typed `interrupt`): it stops its current step and stays open, the thread stays tied, the status message says Finished and pan posts "Interrupted <name>; the session is still open." A busy session is interrupted too. Never removes the terminal or the worktree. `--item` must be the thread requester's newest message pan drained in this thread and exactly `interrupt`; otherwise nothing is pressed, pan posts "Only the person who started this session can interrupt it." and it exits 45. A thread from X exits 35; a session pan did not start exits 25; a session with no live terminal exits 22; a thread with no tied session exits 14; each says so in the thread. |
 | `pan hook stop` / `pan hook notification` | Claude Code worker hooks: mark the thread idle / blocked and edit its status message to Finished / Waiting for you (with the prompt's text); the stop hook also posts the answer, alone, when the request said "reply in slack". Only a prompt waiting on the person (a permission prompt) marks blocked; the idle reminder Claude Code sends after a minute changes nothing. |
 | `pan hook inbox-link` | Claude Code worker PostToolUse hook on the Inbox tool (records the session's Inbox thread id and link). |
 | `pan hook session-start` | Claude Code worker SessionStart hook (records the session id and transcript path). |
@@ -396,6 +400,19 @@ pan keeps a thread readable for everyone in the channel:
   interactivity on in the Slack app, which `slack/manifest.yaml` sets (over Socket Mode, so no
   request URL).
 
+- **Slack's own session status** (with `slack.agent_sessions` on). Under the thread Slack shows
+  the session's state natively, next to pan's status message: *Working* (`processing`, with a
+  Stop button) while the session works, `suspended` while it waits for you, `active` once the
+  turn is over or the session was stopped (the thread stays tied), and `closed` after `@pan done`.
+  pan sets it with `agents.sessions.setStatus` on every status change, best effort: a failure is
+  only logged and never holds up the status message. Slack drops `processing` after an hour, so
+  the gateway sends it again every 45 minutes for sessions still working.
+- **Stop interrupts, it does not end the session.** Pressing Slack's Stop button reaches pan as
+  the word `interrupt` from you in the thread (only from someone on the allowlist, in a tied
+  thread). pan presses the session's stop key (Escape in Claude Code), so it stops its current
+  step and stays open: send a follow-up to carry on, or `@pan done` to close it. Only the person
+  who started the session can interrupt it. Typing `interrupt` does the same.
+
 - **No local paths in public posts.** Every message and status edit pan posts in a thread has
   paths under `/Users`, `/home` or `~` and `file://` URLs cut to their last part (`.../pan-7`),
   in code too. A path continues past a space only after a folder name with no file extension
@@ -416,7 +433,7 @@ sessions, 36 pan has no brief for the request's source yet (nothing was started)
 not waiting for a project's orchestrator to pick a stream, 38 no live agent session has the name
 given to `pan handoff`, 39 that session is not in the thread's project, 40 pan cannot read the
 project map (herdrmap is unavailable; see [Project map](#project-map-herdrmap)), 44 Telegram send,
-edit or read failed. Codes 41 to 43 are no longer used (they were `pan share`'s).
+edit or read failed, 45 `pan interrupt` not asked for by the person who started the session. Codes 41 to 43 are no longer used (they were `pan share`'s).
 
 ## What to say in Slack
 
@@ -433,6 +450,7 @@ safety rules, whatever it decides. When it is unsure, it asks you in the thread.
 | `check`, `any news?` | Post the tied session's latest answer here. |
 | `what's running`, `sessions ocr` | Show you alone up to 5 sessions, each with its state and a link to its thread: the ones you most likely mean, or all of them, waiting on you and working first. |
 | `forget` | Untie the thread; the session keeps running. |
+| `interrupt`, or Slack's Stop button | Stop the tied session's current step; the session stays open. Only the person who started it. |
 | `done` / `done --discard` | Close the thread's session and remove its worktree and branch; see [Closing a session](#closing-a-session). Unsaved work is thrown away only when your whole message is `done --discard`. |
 | `reply in slack`, `post it here` | Also post the session's answers here at every turn end. |
 | `--stream <name>` | Name a new session's terminal. |

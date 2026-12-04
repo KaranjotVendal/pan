@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,14 @@ from pan.core.events import (
     ThreadNoticeReason,
     WorkKept,
 )
-from pan.core.models import AgentStatus, Conversation, SessionRole, SessionSummary, StatusState
+from pan.core.models import (
+    AgentSessionStatus,
+    AgentStatus,
+    Conversation,
+    SessionRole,
+    SessionSummary,
+    StatusState,
+)
 from pan.frontend.slack_render import question_block_id
 from pan.frontend.slack_reporter import SlackReporter, thread_permalinks
 
@@ -40,6 +49,17 @@ _THREAD = "1700000000.000100"
 _CONVERSATION = Conversation.slack(_THREAD, "C0TEST")
 _NOW = datetime(2026, 7, 16, 10, 30, 0, tzinfo=UTC)
 _NOW_SLACK_TIME = "<!date^1784197800^{time}|10:30 UTC>"
+
+
+@pytest.fixture
+def reporter_logger_capture(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    logger = logging.getLogger("pan.frontend.slack_reporter")
+    logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="pan.frontend.slack_reporter")
+    try:
+        yield
+    finally:
+        logger.removeHandler(caplog.handler)
 
 
 def _report(event: Event, slack: RecordingSlack | None = None) -> tuple[RecordingSlack, Any]:
@@ -210,6 +230,26 @@ _DESK_ENDED_TEXT = (
             ),
             "Closed pan-login; its worktree was already gone.",
         ),
+        (
+            ThreadNotice(reason=ThreadNoticeReason.INTERRUPT_NOT_ALLOWED),
+            "Only the person who started this session can interrupt it.",
+        ),
+        (
+            SessionNotice(reason=SessionNoticeReason.INTERRUPTED, session_name="pan-login"),
+            "Interrupted pan-login; the session is still open.",
+        ),
+        (
+            SessionNotice(
+                reason=SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION, session_name="pan-login"
+            ),
+            "pan did not start pan-login, so it never interrupts it.",
+        ),
+        (
+            SessionNotice(
+                reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name="pan-login"
+            ),
+            "pan-login is not running; there is nothing to interrupt.",
+        ),
     ],
     ids=[
         "choice-unclear-one",
@@ -242,6 +282,10 @@ _DESK_ENDED_TEXT = (
         "closed-branch",
         "closed-nothing-left",
         "closed-no-repo",
+        "interrupt-not-allowed",
+        "interrupted",
+        "not-interrupted-desk-session",
+        "not-interrupted-not-running",
     ],
 )
 def test_a_line_event_is_posted_as_one_message_in_the_thread(
@@ -623,3 +667,64 @@ def test_a_private_message_that_fails_raises_and_posts_nothing_publicly(event: E
         _report(event, slack)
 
     assert (slack.posts, slack.ephemerals) == ([], [])
+
+
+# Slack's own agent session status (agents.sessions.setStatus), behind slack.agent_sessions.
+
+
+@pytest.mark.parametrize(
+    "state, expected_status",
+    [
+        (StatusState.WORKING, AgentSessionStatus.PROCESSING),
+        (StatusState.WAITING, AgentSessionStatus.SUSPENDED),
+        (StatusState.FINISHED, AgentSessionStatus.ACTIVE),
+        (StatusState.STOPPED, AgentSessionStatus.ACTIVE),
+        (StatusState.CLOSED, AgentSessionStatus.CLOSED),
+    ],
+)
+def test_each_status_sets_the_threads_agent_session_status(
+    state: StatusState, expected_status: AgentSessionStatus
+) -> None:
+    slack = RecordingSlack()
+
+    SlackReporter(slack, agent_sessions=True).report(_CONVERSATION, _status(state=state))
+
+    assert slack.session_statuses == [("C0TEST", _THREAD, expected_status)]
+    assert len(slack.status_posts) == 1
+
+
+def test_without_agent_sessions_no_session_status_is_set() -> None:
+    slack, _returned = _report(_status(state=StatusState.WORKING))
+
+    assert slack.session_statuses == []
+    assert len(slack.status_posts) == 1
+
+
+def test_only_a_status_sets_the_agent_session_status() -> None:
+    slack = RecordingSlack()
+
+    SlackReporter(slack, agent_sessions=True).report(
+        _CONVERSATION, ThreadNotice(reason=ThreadNoticeReason.NOT_SENT)
+    )
+
+    assert slack.session_statuses == []
+
+
+@pytest.mark.usefixtures("reporter_logger_capture")
+def test_a_failed_session_status_is_logged_and_the_status_message_still_posts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    slack = RecordingSlack()
+    slack.session_status_error = SlackPostError("agents.sessions.setStatus failed")
+
+    returned = SlackReporter(slack, agent_sessions=True).report(
+        _CONVERSATION, _status(state=StatusState.WORKING)
+    )
+
+    assert returned == "status-1"
+    assert len(slack.status_posts) == 1
+    warnings = [record.getMessage() for record in caplog.records]
+    assert warnings == [
+        f"agent session status not set conversation={_CONVERSATION.key} "
+        "status=processing: SlackPostError"
+    ]
