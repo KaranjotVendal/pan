@@ -382,7 +382,9 @@ def spawn(
     thread: str = typer.Option(..., "--thread"),
     task: str = typer.Option(..., "--task"),
     channel: str = typer.Option(..., "--channel"),
-    stream: str | None = typer.Option(None, "--stream"),
+    stream: str | None = typer.Option(
+        None, "--stream", help="the session's topic: names it '<repo> <topic> stream'"
+    ),
     repo: Path | None = typer.Option(None, "--repo"),
     requester: str | None = typer.Option(
         None, "--requester", help="the sender's id (Slack or Telegram user id)"
@@ -400,7 +402,9 @@ def spawn(
     ),
 ) -> None:
     """Create worktree + hc terminal + worker session; tie the thread to it; post the start
-    notice naming its Inbox thread. With --thread-reply the brief tells the session to read the
+    notice naming its Inbox thread. The session is named '<repo> <topic> stream' (topic from
+    --stream, else a short id), hc name '<repo>-<topic>-stream', branch '<topic>', worktree
+    '<repo>-worktrees/<topic>' beside the repo; a taken topic gets '-2', '-3', .... With --thread-reply the brief tells the session to read the
     Slack thread first with its own Slack read-thread tool."""
     wiring = load_wiring()
     config = wiring.config
@@ -419,7 +423,6 @@ def spawn(
         ),
         task=task,
         repo=repo or config.orchestrator.default_repo or Path.cwd(),
-        base=config.orchestrator.worktree_base,
         stream=stream,
         app_space=config.orchestrator.app_space,
         git=wiring.git,
@@ -654,6 +657,9 @@ def _render_sessions_table(summaries: list[SessionSummary]) -> str:
             f"{summary.agent_status.value:<9} {owner:<9} {pan_status:<11} {drift:<5} {last_ask}"
         )
         lines.append(row.rstrip())
+        if summary.session_name:
+            # The session's name and topic, selectors as good as its terminal name.
+            lines.append(f"{'':<9} session: {summary.session_name} (topic {summary.topic})")
         if summary.inbox_thread_name:
             # The Inbox thread the session reports in, when pan knows it.
             lines.append(f"{'':<9} inbox: {summary.inbox_thread_name}")
@@ -775,7 +781,8 @@ def done(
     branch; an upstream deleted after a merge counts as pushed), and refuses while the session
     is working (exit 26) or waiting on a prompt (exit 23), unless --discard. A failed git
     cleanup exits 30 and keeps the thread tied for a retry; a folder pan never removes (outside
-    the worktree folder, or a main repository) exits 31. With the worktree folder already gone
+    the repo's '<repo>-worktrees' folder and the legacy orchestrator.worktree_base, or a main
+    repository) exits 31. With the worktree folder already gone
     it still deletes the branch. A session pan did not start is only untied, never closed.
     --discard needs --item: the thread requester's newest message pan drained in this thread,
     exactly done --discard; otherwise nothing is touched and it exits 33 (an unusable item also
@@ -1033,7 +1040,9 @@ def confirm(
     )
 
 
-_TARGET_HELP = "session selector: hc address | terminal name | Herdr app space label"
+_TARGET_HELP = (
+    "session selector: hc address | terminal name | session name | topic | Herdr app space label"
+)
 
 
 @app.command()
@@ -1063,7 +1072,13 @@ def relay(
         open_reporter=lambda: wiring.reporter_for(conversation),
     )
     terminal_host = wiring.terminal_host
-    resolved = relay_to_session(terminal_host, target, message, terminal_host.list_terminals())
+    resolved = relay_to_session(
+        terminal_host,
+        target,
+        message,
+        terminal_host.list_terminals(),
+        wiring.thread_map.records(),
+    )
     typer.echo(
         f"relayed into {resolved.name or resolved.where or resolved.address} terminal {resolved.address}"
     )

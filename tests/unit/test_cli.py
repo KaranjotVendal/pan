@@ -420,7 +420,7 @@ def test_spawn_wires_to_spawn_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert captured["reply_in_slack"] is False
     assert captured["task"] == "build it"
     assert captured["stream"] == "backend"
-    assert captured["base"] == config.orchestrator.worktree_base
+    assert "base" not in captured
     assert captured["app_space"] == "sp42"
     assert isinstance(captured["terminal_host"], ShellHcAdapter)
 
@@ -703,6 +703,25 @@ def test_sessions_table_shows_the_inbox_thread_under_its_session(
     assert "external" in lines[3]
 
 
+def test_sessions_table_shows_the_session_name_and_topic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_config(monkeypatch, tmp_path)
+    named = _summary().model_copy(
+        update={"session_name": "pan date-today stream", "topic": "date-today"}
+    )
+    monkeypatch.setattr(
+        cli, "collect_sessions", lambda terminal_host, thread_map, project_map_source: [named]
+    )
+
+    result = runner.invoke(cli.app, ["sessions"])
+
+    assert result.exit_code == 0
+    assert result.stdout.splitlines()[2].strip() == (
+        "session: pan date-today stream (topic date-today)"
+    )
+
+
 _RELAY_IN_THREAD = ["--thread", "1700000000.000100", "--channel", "C000TEST"]
 
 
@@ -729,6 +748,42 @@ def test_relay_echoes_resolved_name_and_address(
     assert result.exit_code == 0
     assert result.stdout.strip() == "relayed into pan-backend terminal t5"
     assert terminal_host.sent == [("t5", "re-run the failing test")]
+
+
+@pytest.mark.parametrize(
+    "typed, selector",
+    [
+        ("relay date-today re-run the failing test", "date-today"),
+        ("relay pan date-today stream re-run the failing test", "pan date-today stream"),
+    ],
+    ids=["topic", "session-name"],
+)
+def test_relay_reaches_a_session_by_the_name_the_person_typed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, typed: str, selector: str
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    _drained(config, f"<@U000BOT> {typed}")
+    FileThreadMap(config.paths.threads, SystemClock()).put(
+        _record("1718000000.000300", terminal_address="t6").model_copy(
+            update={
+                "terminal_name": "pan-date-today-stream",
+                "session_name": "pan date-today stream",
+                "branch": "date-today",
+            }
+        )
+    )
+    terminal_host = _live_terminal_host()
+    terminal_host.add(make_terminal("t6", name="pan-date-today-stream"))
+    _use_terminal_host(monkeypatch, terminal_host)
+
+    result = runner.invoke(
+        cli.app,
+        ["relay", selector, "re-run the failing test", *_RELAY_IN_THREAD, "--item", "Ev1"],
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout.strip() == "relayed into pan-date-today-stream terminal t6"
+    assert terminal_host.sent == [("t6", "re-run the failing test")]
 
 
 @pytest.mark.parametrize(

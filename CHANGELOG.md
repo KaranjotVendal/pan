@@ -9,6 +9,26 @@ as it works.
 
 ### Added
 
+- Session names follow the session naming convention used by the person's other agent sessions
+  ([decision 0007](decisions/0007-session-names.md)). `pan spawn` names a session
+  `<repo> <topic> stream` from the repo folder and `--stream` (a short id when none is usable),
+  starts Claude with `-n "<that name>"`, and shows that name in the status message, the private
+  details and the Inbox thread name (`<name>: <task>`). The hc name is `<repo>-<topic>-stream`
+  (within 32 characters; the topic is cut first), the branch `<topic>` and the worktree
+  `<repo>-worktrees/<topic>` beside the repo. A topic taken by a live terminal, a branch or a
+  folder gets the first free `-2`, `-3`, ... in all three, instead of failing with "stream name in
+  use". `ThreadRecord` gains `session_name` and `branch`; older records show and delete their
+  terminal name as before. `GitWorktreeAdapter` gains `branch_exists`, `AgentLauncher.launch` an
+  optional `session_name`. The orchestrating skill now always passes `--stream <topic>`: the name
+  the person gave, or 2-3 lowercase words from the request joined with dashes.
+- A session pan named by the convention can be targeted by its session name (`pan date-today
+  stream`) or its topic alone (`date-today`, `date-today-2`) as well as its hc name and address:
+  `resolve_target` (behind `pan send --to`, `pan relay` and `pan read`) joins live terminals to the
+  thread map. The address and hc name still win; then the session name; then the topic, matched
+  together with the Herdr label axis, so a topic two sessions share (two repos' `date-today`) is
+  refused like a shared label (send exit 28, relay and read exit 21). The `--item` whole-word gate
+  is unchanged and accepts a spaced name or a dashed topic as typed. `SessionSummary` (and
+  `pan sessions --json`) gains `session_name` and `topic`; the table shows them under the session.
 - The pan desk: the orchestrator session is now called the pan desk, and its default hc terminal
   name is `pan-desk` (was `pan-orchestrator`; a config that sets `orchestrator.terminal` keeps its
   name). New optional config `orchestrator.parent` (an hc terminal name or address, the person's
@@ -292,6 +312,11 @@ as it works.
 
 ### Changed
 
+- `orchestrator.worktree_base` is optional and legacy: new sessions get a worktree beside their
+  repo. `pan done` removes a worktree only inside its record's repo's `<repo>-worktrees` folder,
+  or inside `worktree_base` when configured (records from before), and never a main checkout
+  (exit 31 otherwise). A failed start or reopen now reads "spawn failed for <name>" (": session
+  name in use" when the name was taken).
 - A project request is now sent plainly to the project's orchestrator (decision 0006, which
   supersedes 0004's handoff). When the person confirms "Send this to the <project> project?"
   (`pan propose --project-candidate`, then `pan confirm`), or `pan send --project` names the

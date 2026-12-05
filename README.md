@@ -83,8 +83,7 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
   "slack": { "socket_mode": true },
   "orchestrator": {
     "terminal": "pan-desk",
-    "cwd": "~/.pan/desk",
-    "worktree_base": "~/dev/pan-worktrees"
+    "cwd": "~/.pan/desk"
   },
   "users": {
     "U_YOURID": { "channels": ["*"] }
@@ -109,6 +108,22 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
   and `orchestrator.app_space` is a Herdr app space id (from `herdr-app ls`): when set, each worker
   appears as a tab in that space; when absent, workers stay hidden (watch any of them with
   `hc attach <terminal>`). pan never creates spaces.
+- Sessions follow the session naming convention used by the person's other agent sessions. A
+  session pan starts is named `<repo> <topic> stream` (for example `pan date-today stream`):
+  `<repo>` is the repo folder's name and `<topic>` the desk's `--stream`, normalized to lowercase
+  a-z 0-9 - _ (a short id when nothing usable is left). Claude starts with `-n "<that name>"`, the
+  label the Plannotator Inbox shows, and the status message, the private details and the Inbox
+  thread show it. Its hc terminal is `<repo>-<topic>-stream` (within hc's 32 characters: the
+  topic is cut first; a repo name too long to leave 8 topic characters is cut in the hc name
+  only), its branch `<topic>`, and its worktree `<repo>-worktrees/<topic>` beside the repo (a repo
+  at `~/dev/pan` gives `~/dev/pan-worktrees/<topic>`). A topic already taken by a live terminal, a
+  branch or a folder gets `-2`, `-3`, ..., the first free in all three. `pan send --to`, `pan
+  relay` and `pan read` take the session name or the topic alone as well as the hc name or
+  address; a topic two sessions share (two repos' `date-today`) is refused as ambiguous, like a
+  shared Herdr label.
+- `orchestrator.worktree_base` (optional, legacy) is the one folder older pan versions put every
+  worktree in. New sessions do not use it; keep it set while threads from before still have
+  worktrees there, so `pan done` may remove them. `~` expands.
 - `orchestrator.default_repo` (optional) is the repo a session starts in when the request names
   no project or repo (`pan spawn` without `--repo`); `pan done` also looks there for a session's
   branch when its worktree folder is gone. Set it when the desk runs outside a repo, as with
@@ -365,7 +380,7 @@ lid open, or expect the machine to sleep.
 | `pan config show` | Print the resolved config, credentials masked, and whether the Telegram token is set. |
 | `pan inbox drain --json` | Atomically drain the inbox, emitting each item (with `mentioned`: false for a reply without `@pan`) with its cleaned text (mention, client signature and phone punctuation removed), its thread's tie and pan's open `pan propose` question in the thread. A reply from the requester after the question marks it answered and records its text, which `pan confirm --choice` needs. Every drained item is also kept for 24 hours (at most 1000) in `~/.pan/drained.jsonl`, so `--item` can find what the person typed. |
 | `pan up` | Start the orchestrator if needed, mark lost workers failed, wake it (idempotent). |
-| `pan spawn --thread … --task … --channel … [--thread-reply]` | Create worktree + hc terminal + worker; tie the thread to it; post the thread's status message and send the Inbox thread to the requester only. With `--thread-reply` (the message was a reply inside a Slack thread) the brief names the channel and thread ts and tells the session to read the whole thread first with its own Slack read-thread tool (`slack_read_thread`), only to read. A task that links to a post on X gets a paragraph telling the session to read it through X's own embed service (cdn.syndication.twimg.com), then the public mirror api.fxtwitter.com, since x.com needs a login. |
+| `pan spawn --thread … --task … --channel … [--stream …] [--repo …] [--thread-reply]` | Create worktree + hc terminal + worker, named `<repo> <topic> stream` from `--stream` (see the config notes on session names); tie the thread to it; post the thread's status message and send the Inbox thread to the requester only. With `--thread-reply` (the message was a reply inside a Slack thread) the brief names the channel and thread ts and tells the session to read the whole thread first with its own Slack read-thread tool (`slack_read_thread`), only to read. A task that links to a post on X gets a paragraph telling the session to read it through X's own embed service (cdn.syndication.twimg.com), then the public mirror api.fxtwitter.com, since x.com needs a login. |
 | `pan reopen --thread … --task … [--item …] [--reply-in-slack]` | Reopen a finished or lost worker in its worktree, continuing its conversation; the thread's status message says Working again. `--reply-in-slack` switches the thread to posting answers in Slack. A thread from X (its record, or the `--item` pan drained) exits 35. |
 | `pan threads get --thread …` | Print a thread's `ThreadRecord` as JSON. |
 | `pan threads set --thread … --status …` | Set a thread's `ThreadRecord` status. |
@@ -488,29 +503,30 @@ safety rules, whatever it decides. When it is unsure, it asks you in the thread.
 - In a thread with no tied session, pan replies "This thread has no session." and does nothing.
 - A session pan did not start (one of your desk sessions) is only untied: "Untied this thread from
   desk-x; pan never closes sessions it didn't start."
-- A session pan started that is still working, or waiting on a prompt, is refused: "pan-7 is still
-  working; send `@pan done` when it finishes, or `@pan done --discard` to stop it now."
+- A session pan started that is still working, or waiting on a prompt, is refused: "pan login stream is
+  still working; send `@pan done` when it finishes, or `@pan done --discard` to stop it now."
 - pan then looks at the session's worktree and branch (read-only). Work counts as unsaved when the
   worktree has uncommitted or untracked files (ignored files, and the untracked
   `.claude/settings.json` pan writes there at spawn, do not count; a tracked settings file the
   session changed does), or the branch has commits its upstream lacks. An upstream deleted after a
   merge (shown as gone after `git fetch --prune`) counts as holding them; with no upstream, commits
   merged into neither the repo's default branch (`origin/HEAD`) nor the branch the main checkout is
-  on (the one pan created the worktree from) count. With unsaved work pan keeps everything: "pan-7
-  has 2 uncommitted files and 1 unpushed commit; kept it. Push or commit them, or send `@pan done
+  on (the one pan created the worktree from) count. With unsaved work pan keeps everything: "pan login
+  stream has 2 uncommitted files and 1 unpushed commit; kept it. Push or commit them, or send `@pan done
   --discard`."
 - Otherwise pan removes the session's terminal (if it is still there), removes the worktree
   (forced only with `--discard` or when pan's settings file is all that is left) and deletes the
   branch (`git branch -D` with `--discard`, when it has no commits outside the base branches, or
   when its upstream is gone; else `-d`), then marks the thread's record done and unties it:
-  "Closed pan-7 and removed its worktree and branch."
+  "Closed pan login stream and removed its worktree and branch."
 - If the worktree folder is already gone, pan prunes the repository's record of it and deletes the
   branch under the same rules, judging the branch's commits. It finds the repository from the
   record (pan stores it at spawn); for records from before that, it uses the orchestrator's folder
   only if that repository has the branch. The reply says only what it removed.
 - If a git command fails (exit 30), the thread stays tied with its status unchanged, so `@pan done`
-  again finishes the cleanup. A folder outside pan's worktree folder, or a main checkout, is never
-  removed (exit 31).
+  again finishes the cleanup. pan removes a worktree only inside its repo's `<repo>-worktrees`
+  folder, or (for sessions started before that) inside the legacy `orchestrator.worktree_base`;
+  any other folder, or a main checkout, is never removed (exit 31).
 
 `done --discard` skips the busy and unsaved-work checks. `pan stop` is still the kill switch: it
 marks the thread failed and leaves the worktree alone.

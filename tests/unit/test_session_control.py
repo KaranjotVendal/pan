@@ -1197,6 +1197,68 @@ def test_send_without_an_exact_match_sends_and_posts_nothing(
     assert reporter.events() == []
 
 
+def _convention_record(conversation: Conversation, address: str, project: str) -> ThreadRecord:
+    return _record(
+        conversation,
+        terminal_name=f"{project}-date-today-stream",
+        terminal_address=address,
+        session_name=f"{project} date-today stream",
+        branch="date-today",
+        worktree_path=Path(f"/tmp/{project}-worktrees/date-today"),
+    )
+
+
+@pytest.mark.parametrize(
+    "selector",
+    ["pan date-today stream", "pan-date-today-stream", "t7"],
+    ids=["session-name", "hc-name", "address"],
+)
+def test_send_reaches_a_session_by_its_session_name(tmp_path: Path, selector: str) -> None:
+    thread_map = _thread_map(tmp_path, _convention_record(_OLD_CONVERSATION, "t7", "pan"))
+    terminal_host = _host(make_terminal("t7", name="pan-date-today-stream"))
+    reporter = RecordingReporter()
+
+    tied = _send(terminal_host, thread_map, reporter, selector)
+
+    assert [address for address, _text in terminal_host.sent] == ["t7"]
+    assert tied.conversation == _NEW_CONVERSATION
+    assert tied.session_name == "pan date-today stream"
+    assert reporter.of_type(StatusChanged)[0].session_name == "pan date-today stream"
+
+
+@pytest.mark.parametrize(
+    "repos, expect_ambiguous",
+    [(["pan"], False), (["pan", "jot-cli"], True)],
+    ids=["one-repo", "two-repos-share-the-topic"],
+)
+def test_send_by_topic_resolves_only_when_one_session_has_it(
+    tmp_path: Path, repos: list[str], expect_ambiguous: bool
+) -> None:
+    conversations = [Conversation.slack(f"171800000{idx}.000100", "C0TEST") for idx in range(2)]
+    records = [
+        _convention_record(conversations[idx], f"t{idx + 1}", project)
+        for idx, project in enumerate(repos)
+    ]
+    thread_map = _thread_map(tmp_path, *records)
+    terminal_host = _host(
+        *[
+            make_terminal(f"t{idx + 1}", name=f"{project}-date-today-stream")
+            for idx, project in enumerate(repos)
+        ]
+    )
+    reporter = RecordingReporter()
+
+    if expect_ambiguous:
+        # A topic several sessions share is refused like a shared label: nothing is sent.
+        with pytest.raises(NoExactMatchError):
+            _send(terminal_host, thread_map, reporter, "date-today")
+        assert terminal_host.sent == []
+        assert reporter.events() == []
+    else:
+        _send(terminal_host, thread_map, reporter, "date-today")
+        assert [address for address, _text in terminal_host.sent] == ["t1"]
+
+
 def test_send_looks_a_suggested_thread_up_only_once(tmp_path: Path) -> None:
     desk_folder = Path("/tmp/desk/api")
     earlier = _record(
@@ -1299,13 +1361,15 @@ def _done(
     discard: bool = False,
     attachments: MemoryAttachmentStore | None = None,
     reply_index: MemoryReplyIndex | None = None,
+    worktree_base: str | None = "wt",
 ) -> None:
+    # `worktree_base` is the legacy folder, relative to tmp_path; None configures none.
     done_thread(
         conversation=_OLD_CONVERSATION,
         attachments=attachments if attachments is not None else MemoryAttachmentStore(),
         reply_index=reply_index if reply_index is not None else MemoryReplyIndex(),
         discard=discard,
-        worktree_base=tmp_path / "wt",
+        worktree_base=tmp_path / worktree_base if worktree_base is not None else None,
         fallback_repo=tmp_path / "orchestrator",
         thread_map=thread_map,
         terminal_host=terminal_host,
@@ -1761,6 +1825,82 @@ def test_done_keeps_a_worktree_it_cannot_safely_remove(
     assert terminal_host.removed == []
     assert not any(call[0] in ("remove", "prune", "delete_branch") for call in git.calls)
     assert _tied_record(thread_map).tied is True
+
+
+@pytest.mark.parametrize(
+    "repo_name, folder_name, worktree_base, allowed",
+    [
+        ("repos/app", "repos/app-worktrees/login", None, True),
+        ("repos/app", "repos/app-worktrees/login", "wt", True),
+        (None, "wt/login", "wt", True),
+        ("repos/app", "wt/login", "wt", True),
+        (None, "wt/login", None, False),
+        ("repos/app", "repos/app-worktrees", None, False),
+        ("repos/app", "repos/other-worktrees/login", None, False),
+        ("repos/app", "repos/app-worktrees-extra/login", None, False),
+    ],
+    ids=[
+        "repo-worktrees-folder",
+        "repo-worktrees-folder-with-legacy-base",
+        "old-record-in-legacy-base",
+        "recorded-repo-in-legacy-base",
+        "old-record-without-legacy-base",
+        "the-worktrees-folder-itself",
+        "another-repos-worktrees-folder",
+        "lookalike-folder",
+    ],
+)
+def test_done_removes_only_a_worktree_in_its_repos_worktrees_folder_or_the_legacy_base(
+    tmp_path: Path,
+    repo_name: str | None,
+    folder_name: str,
+    worktree_base: str | None,
+    allowed: bool,
+) -> None:
+    folder = tmp_path / folder_name
+    folder.mkdir(parents=True)
+    repo = tmp_path / repo_name if repo_name is not None else None
+    record = _record(
+        terminal_name="app-login-stream",
+        session_name="app login stream",
+        branch="login",
+        worktree_path=folder,
+        repo_path=repo,
+    )
+    thread_map = _thread_map(tmp_path, record)
+    terminal_host = _host(make_terminal("t7", name="app-login-stream"))
+    git = _git_with()
+    reporter = RecordingReporter()
+
+    if allowed:
+        _done(tmp_path, thread_map, terminal_host, git, reporter, worktree_base=worktree_base)
+        assert git.calls == [
+            ("status", folder),
+            ("branch_status", _MAIN_REPO, "login"),
+            ("remove", folder, True),
+            ("delete_branch", _MAIN_REPO, "login", True),
+        ]
+        assert _line_events(reporter) == [
+            SessionClosed(
+                session_name="app login stream",
+                worktree_removed=True,
+                branch_deleted=True,
+                repo_known=True,
+            )
+        ]
+        assert _tied_record(thread_map).status is WorkerStatus.DONE
+    else:
+        with pytest.raises(UnsafeWorktreeError):
+            _done(tmp_path, thread_map, terminal_host, git, reporter, worktree_base=worktree_base)
+        assert reporter.events() == [
+            SessionNotice(
+                reason=SessionNoticeReason.FOLDER_OUTSIDE_WORKTREES,
+                session_name="app login stream",
+            )
+        ]
+        assert git.calls == []
+        assert terminal_host.removed == []
+        assert _tied_record(thread_map).tied is True
 
 
 @pytest.mark.parametrize("failing_operation", ["remove", "delete_branch"])

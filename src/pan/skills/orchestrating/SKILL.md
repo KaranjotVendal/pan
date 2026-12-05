@@ -57,6 +57,13 @@ is doing ("read pan-7"), or post its whole transcript ("read pan-7 --full"); a o
 a session ("relay pan-7 stop after this step"). When unsure what they want, ask one short question in the thread with
 `pan post` and do nothing else.
 
+A session can be named by its address (`t48`), its hc name (`pan-7`, `pan-date-today-stream`),
+or, for a session pan started under the naming convention, its session name (`pan date-today
+stream`) or its topic alone (`date-today`; a numbered one is `date-today-2`). Pass the name in
+the form the person typed it: pan checks it appears in their message as a whole word or phrase.
+A topic two sessions share (`pan date-today stream` and `jot-cli date-today stream`) matches
+both, so pan refuses it as it refuses a shared label.
+
 **Not pan's to do.** A message that is not about starting, steering, checking or closing a session
 (what to work on next, starting a new project or orchestrator, priorities across projects) belongs
 to the person's home base, not to you. Do not act on it: reply in the thread with `pan post` that
@@ -98,10 +105,14 @@ it there plainly (see Send to a project).
 
 **Start a new session** (untied thread, or the person asked for a new one; the tie moves):
 
-    pan spawn --thread <thread> --channel <channel> --task '<brief>' --requester <requester> --request-text '<item.raw_text>' [--repo <path>] [--stream <name>] [--reply-in-slack] [--thread-reply]
+    pan spawn --thread <thread> --channel <channel> --task '<brief>' --requester <requester> --request-text '<item.raw_text>' --stream <topic> [--repo <path>] [--reply-in-slack] [--thread-reply]
 
-You pick the repo (without `--repo` the session starts in the configured default repo) and write a clear brief from `text`. Pass `--stream <name>` only when the person
-gave the session a name ("--stream login", "call it login"). Pass `--thread-reply` when
+You pick the repo (without `--repo` the session starts in the configured default repo) and write a clear brief from `text`. Always pass `--stream <topic>`: the name the person gave the
+session ("call it login" gives `login`), or else 2-3 lowercase words from the request joined
+with dashes ("what's the date today?" gives `date-today`). pan names the session
+`<repo> <topic> stream` (for example `pan date-today stream`), with hc name
+`<repo>-<topic>-stream`, branch `<topic>` and a worktree in `<repo>-worktrees/` beside the repo;
+a topic already taken gets `-2`, `-3`, ... on its own. Pass `--thread-reply` when
 `item.is_thread_reply` is true and `item.source` is `slack`: the brief then tells the session to
 read the whole Slack thread first with its own read-thread tool, so it has the earlier messages; never read or summarize the
 thread yourself. Exit 15: the start failed and pan said so in the thread. Exit 36: pan can't brief
@@ -127,7 +138,7 @@ If it fails (pan posts why), start a new session instead. Exit 35: a thread from
 
 `--to` is the name exactly as the person typed it; `--task` is their task without the name. pan
 checks the name against the message it drained as `--item`. Exit 28: no exact match, a shared
-label, or a name not in that message. Nothing was sent: propose. Exit 26 or 23: pan replied; do
+label or topic, or a name not in that message. Nothing was sent: propose. Exit 26 or 23: pan replied; do
 nothing more. Exit 35: the thread is from X, which may only start new sessions; do nothing more.
 
 **Send to a project** (the person names a project, or their task plainly belongs to one, and
@@ -143,8 +154,8 @@ for it: the orchestrator answers in its own thread, nothing comes back here, and
 untied, so the person's next message there is a new request.
 
 **Propose** (after exit 28, for a project, or before starting a session as above): run `pan sessions --json`, compare each live session's `name`,
-`where`, `cwd`, `label`, `last_ask`, `inbox_thread_name`, `project`, `role`, `goal` and
-`branch` with what they wrote, and pick the one most likely session, or up to 3 if several fit
+`session_name`, `topic`, `where`, `cwd`, `label`, `last_ask`, `inbox_thread_name`, `project`,
+`role`, `goal` and `branch` with what they wrote, and pick the one most likely session, or up to 3 if several fit
 about equally, most likely first, or none. A name that fits a project means that project's
 sessions (same `project_root`):
 
@@ -215,7 +226,8 @@ pan posts its own reply in every case. On exit 45, 35, 25, 22 or 14 do nothing e
 post with `pan post`; say so if the first line says the read is incomplete. With `--full` it
 prints the whole transcript: do not summarize it, post it in order, cutting only what the safety
 rules keep out, one `pan post` per chunk, labelled `(k/n)`. Exit 20: say
-no session has that name. Exit 21: list the matching names (never addresses) and ask which one.
+no session has that name. Exit 21 (a shared label or topic): list the matching session names
+(never addresses) and ask which one.
 
 **Relay** a one-off message into a live session the person names; ties nothing:
 

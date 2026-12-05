@@ -164,12 +164,12 @@ _DESK_ENDED_TEXT = (
             "reply yes again later, or anything else to cancel.",
         ),
         (
-            StartFailed(action=StartAction.SPAWN, session_name="pan-login"),
-            "spawn failed for stream pan-login",
+            StartFailed(action=StartAction.SPAWN, session_name="pan login stream"),
+            "spawn failed for pan login stream",
         ),
         (
             StartFailed(action=StartAction.REOPEN, session_name="pan-login", name_in_use=True),
-            "reopen failed for stream pan-login: stream name in use",
+            "reopen failed for pan-login: session name in use",
         ),
         (
             NoSessionMatches(selector="login"),

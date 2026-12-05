@@ -64,9 +64,18 @@ HERDR_SPACE_LABEL = "herdr.space"
 # reports status; the program name before that).
 CLAUDE_AGENT_NAMES: frozenset[str] = frozenset({"claude-code", "claude"})
 
-# hc terminal names allow 1-32 of a-z 0-9 - _. Worker names are `pan-<stream>`.
-WORKER_NAME_PREFIX = "pan-"
+# hc terminal names allow 1-32 of a-z 0-9 - _.
 TERMINAL_NAME_MAX_LENGTH = 32
+# A worker session follows the session naming convention of the person's other agent
+# sessions: `<project> <topic> stream` (Claude's `-n` label and the name pan shows), hc name
+# `<project>-<topic>-stream`, git branch `<topic>`, worktree `<repo>-worktrees/<topic>` beside
+# the repo. The hc name keeps the whole `-stream` and at least WORKER_TOPIC_MIN_LENGTH topic
+# characters, so a longer project name is cut to fit (the shown name keeps it whole).
+WORKER_SESSION_SUFFIX = "stream"
+WORKER_TOPIC_MIN_LENGTH = 8
+WORKTREES_FOLDER_SUFFIX = "-worktrees"
+# A taken topic gets `-2`, `-3`, ... up to this many tries before spawn gives up.
+WORKER_TOPIC_ATTEMPTS = 50
 
 # The Claude Code settings file (the worker's hooks) pan writes into every worker's worktree,
 # relative to the worktree. `done` does not count it as the worker's uncommitted work.

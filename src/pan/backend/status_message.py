@@ -65,7 +65,7 @@ def publish_status(
     # text is logged (INV-9).
     status = StatusChanged(
         state=state,
-        session_name=record.terminal_name,
+        session_name=record.display_name,
         label=record.status_label,
         task_started_at=record.task_started_at,
         updated_at=clock.now(),
@@ -125,7 +125,7 @@ def send_private_details(*, reporter: Reporter, record: ThreadRecord) -> None:
         return
     details = PrivateDetails(
         requester=record.requester,
-        session_name=record.terminal_name,
+        session_name=record.display_name,
         terminal_address=record.terminal_address,
         inbox_thread_name=record.inbox_thread_name,
         inbox_thread_url=record.inbox_thread_url,

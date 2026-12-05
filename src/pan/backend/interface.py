@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pan.backend.sessions import joins_by_address
+from collections.abc import Sequence
+
+from pan.backend.sessions import joins_by_address, session_record_for
 from pan.core.errors import TargetAmbiguousError, TargetNotFoundError
 from pan.core.models import Terminal, ThreadRecord
 from pan.core.seams import TerminalHost
@@ -21,12 +23,34 @@ def _space_of(where: str | None) -> str | None:
     return where.split(_WHERE_SEPARATOR, 1)[0] if where is not None else None
 
 
-def resolve_target(selector: str, terminals: list[Terminal]) -> Terminal:
-    # Exact-match targeting with precise-id precedence, so an ambiguous label is
+def _session_names(terminal: Terminal, records: Sequence[ThreadRecord]) -> tuple[str, str] | None:
+    # The spaced session name and topic (its branch) of the session pan started in this
+    # terminal under the session naming convention; None for any other terminal, including
+    # pan's sessions from before it, whose hc name is their only name.
+    record = session_record_for(terminal, list(records))
+    if record is None or not record.started_by_pan or record.session_name is None:
+        return None
+    return record.session_name, record.branch_name
+
+
+def _one_or_ambiguous(selector: str, matches: list[Terminal]) -> Terminal | None:
+    # None for no match, the terminal for one, TargetAmbiguousError for several.
+    if len(matches) > 1:
+        raise TargetAmbiguousError(selector, matches)
+    return matches[0] if matches else None
+
+
+def resolve_target(
+    selector: str, terminals: list[Terminal], records: Sequence[ThreadRecord] = ()
+) -> Terminal:
+    # Exact-match targeting with precise-id precedence, so an ambiguous selector is
     # re-targetable by a precise one (INV-3, no fuzzy judgment). A host address wins, then
-    # a terminal name (unique among live terminals); both resolve to one terminal.
-    # Only the Herdr app label axis (`where`, or just its space) can be ambiguous: zero
-    # matches is not-found, one resolves, and more than one is refused with the candidates.
+    # a terminal name (unique among live terminals); both resolve to one terminal. Then, for
+    # sessions pan named by the convention (joined to `records`), the spaced session name
+    # ("pan date-today stream"), and last the topic alone ("date-today", "date-today-2")
+    # together with the Herdr app label axis (`where`, or just its space). These can be
+    # shared (two repos' sessions on one topic): zero matches is not-found, one resolves, and
+    # more than one is refused with the candidates.
     for terminal in terminals:
         if terminal.address == selector:
             return terminal
@@ -34,16 +58,28 @@ def resolve_target(selector: str, terminals: list[Terminal]) -> Terminal:
         if terminal.name == selector:
             return terminal
 
-    label_matches = [
+    names_by_address = {
+        terminal.address: _session_names(terminal, records) for terminal in terminals
+    }
+    by_session_name = [
+        terminal
+        for terminal in terminals
+        if (names := names_by_address[terminal.address]) is not None and names[0] == selector
+    ]
+    resolved = _one_or_ambiguous(selector, by_session_name)
+    if resolved is not None:
+        return resolved
+
+    topic_or_label_matches = [
         terminal
         for terminal in terminals
         if selector in (terminal.where, _space_of(terminal.where))
+        or ((names := names_by_address[terminal.address]) is not None and names[1] == selector)
     ]
-    if not label_matches:
+    resolved = _one_or_ambiguous(selector, topic_or_label_matches)
+    if resolved is None:
         raise TargetNotFoundError(f"no live session for selector '{selector}'")
-    if len(label_matches) == 1:
-        return label_matches[0]
-    raise TargetAmbiguousError(selector, label_matches)
+    return resolved
 
 
 def relay_to_session(
@@ -51,12 +87,13 @@ def relay_to_session(
     selector: str,
     message: str,
     terminals: list[Terminal],
+    records: Sequence[ThreadRecord] = (),
 ) -> Terminal:
-    # Resolve the target, then paste the message and press Enter in one terminal host send. Returns
+    # Resolve the target (`records` let it match pan's session names), then paste the message and press Enter in one terminal host send. Returns
     # the resolved terminal so the caller can build a precise ack. TargetNotFoundError /
     # TargetAmbiguousError propagate before any send; a target waiting on a person raises
     # TargetBlockedError from the host without anything being typed.
-    target = resolve_target(selector, terminals)
+    target = resolve_target(selector, terminals, records)
     terminal_host.send(target.address, message)
     logger.info(f"relay terminal={target.address} selector={selector} len={len(message)}")
     return target
@@ -89,7 +126,7 @@ def read_session(
     # (falling back to long screen history, labelled as such, for any other terminal). The
     # caller (the orchestrator) summarizes; the CLI stays deterministic and returns raw
     # content. Resolution errors propagate before the terminal host is touched.
-    target = resolve_target(selector, terminals)
+    target = resolve_target(selector, terminals, records)
     if full:
         transcript = _transcript_for(target, records)
         if transcript is not None:

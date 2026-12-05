@@ -238,10 +238,16 @@ _LEGACY_RECORD_KEYS = frozenset({"workspace_name", "workspace_id", "pane_ids", "
 
 class ThreadRecord(BaseModel):
     conversation: Conversation
-    # The worker's hc terminal: `terminal_name` is the stream name (also the git branch);
-    # `terminal_address` is hc's address (t7, machine/t7), empty when no terminal exists.
+    # The worker's hc terminal: `terminal_name` is its hc name (`<project>-<topic>-stream`;
+    # `pan-<stream>` on older records); `terminal_address` is hc's address (t7, machine/t7),
+    # empty when no terminal exists.
     terminal_name: str
     terminal_address: str = ""
+    # The session's name as people see it (`<project> <topic> stream`, Claude's `-n` label) and
+    # its git branch (`<topic>`). None on records written before they existed, whose terminal
+    # name is both: read them through `display_name` and `branch_name`.
+    session_name: str | None = None
+    branch: str | None = None
     # The worker's worktree; for a session pan did not start (started_by_pan False), the
     # session's own folder, which pan never removes.
     worktree_path: Path
@@ -281,6 +287,16 @@ class ThreadRecord(BaseModel):
     @classmethod
     def _load_legacy_record(cls, raw: Any) -> Any:
         return _load_handoff_record(_load_legacy_herdr_record(_lift_flat_conversation(raw)))
+
+    @property
+    def display_name(self) -> str:
+        # The name the thread's status and private details show.
+        return self.session_name or self.terminal_name
+
+    @property
+    def branch_name(self) -> str:
+        # The git branch `done` checks and deletes.
+        return self.branch or self.terminal_name
 
 
 def _load_handoff_record(raw: Any) -> Any:
@@ -522,6 +538,10 @@ class SessionSummary(BaseModel, frozen=True):
     inbox_thread_name: str | None = None
     # The short task label pan keeps for the session's status message (ThreadRecord.status_label).
     label: str | None = None
+    # For a session pan named by the convention: its spaced name ("pan date-today stream") and
+    # topic ("date-today"), both selectors for send, relay and read. None for other sessions.
+    session_name: str | None = None
+    topic: str | None = None
     # When pan last updated the session's record: how recently it was used.
     updated_at: datetime | None = None
     # The session's place in the project map (ProjectMap): its live parent, its role, and the
@@ -609,7 +629,10 @@ class OrchestratorConfig(BaseModel, frozen=True):
     # The program `pan up` starts the orchestrator with; the boot brief is appended as the
     # last argument. Add permission flags here if the orchestrator should not prompt.
     command: list[str] = Field(default_factory=lambda: ["claude"])
-    worktree_base: Path
+    # Legacy: the one folder older pan versions put every worktree in. New sessions get a
+    # folder beside their repo (`<repo>-worktrees/<topic>`); this is kept so `pan done` may
+    # still remove the worktrees of records created there.
+    worktree_base: Path | None = None
     # Optional repo a session starts in when the request names no project or repo. The desk
     # runs in its own folder (`cwd`), usually not a repo; absent, pan spawn uses the folder
     # it runs from and pan done falls back to `cwd`.

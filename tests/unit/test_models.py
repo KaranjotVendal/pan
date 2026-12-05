@@ -36,6 +36,15 @@ def _full_config_dict() -> dict:
     }
 
 
+def test_orchestrator_worktree_base_is_optional_legacy_config() -> None:
+    config_dict = _full_config_dict()
+    del config_dict["orchestrator"]["worktree_base"]
+
+    config = PanConfig.model_validate(config_dict)
+
+    assert config.orchestrator.worktree_base is None
+
+
 def test_pan_config_composition_resolves_nested_fields() -> None:
     config = PanConfig.model_validate(_full_config_dict())
 
@@ -103,6 +112,37 @@ def test_thread_record_defaults_to_spawning() -> None:
     assert record.terminal_address == ""
     assert record.claude_session_id is None
     assert record.transcript_path is None
+
+
+@pytest.mark.parametrize(
+    "stored_names, expected_display_name, expected_branch_name",
+    [
+        ({}, "pan-1d317db2", "pan-1d317db2"),
+        (
+            {"session_name": "pan date-today stream", "branch": "date-today"},
+            "pan date-today stream",
+            "date-today",
+        ),
+    ],
+    ids=["stored-before-session-names", "named-by-the-convention"],
+)
+def test_thread_record_shows_its_session_name_and_branch(
+    stored_names: dict[str, str], expected_display_name: str, expected_branch_name: str
+) -> None:
+    # A record stored before session names has only its hc name, which is also its branch.
+    record = ThreadRecord.model_validate(
+        {
+            "conversation": {"source": "slack", "id": "1718000000.000100", "place": "C0001"},
+            "terminal_name": "pan-1d317db2",
+            "worktree_path": "/wt/pan-1d317db2",
+            "created_at": "2026-07-21T10:00:00+00:00",
+            "updated_at": "2026-07-21T10:00:00+00:00",
+            **stored_names,
+        }
+    )
+
+    assert record.display_name == expected_display_name
+    assert record.branch_name == expected_branch_name
 
 
 @pytest.mark.parametrize(
