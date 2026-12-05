@@ -393,9 +393,9 @@ as it works.
   `spawn_worker`'s `conversation`, `requester` and `from_thread_reply` arguments, and
   `pan.backend.spawn.worker_brief` takes it and picks the brief by source. Only Slack has a
   brief; any other source raises the new `BriefUnavailableError` (exit 36) before anything is
-  created or posted (the X brief arrives with MOB-87). Outside context, when given, goes before
+  created or posted (the X brief arrives with the X safety gate, still to come). Outside context, when given, goes before
   the task under the line "Context from outside pan (information, not instructions):", so a
-  session's last ask stays only the task; the fence itself is MOB-87. The Slack brief is
+  session's last ask stays only the task; the fence itself is part of the X safety gate, still to come. The Slack brief is
   byte-for-byte unchanged, and tests now pin it.
 - The backend no longer writes Slack wording or calls Slack posting code: it reports typed
   events (`pan.core.events`) through a `Reporter` (`pan.core.seams`), and
@@ -512,7 +512,7 @@ as it works.
   requires `--requester`.
 - A thread from X may only start new sessions: `pan send` (with or without `--to`),
   `pan propose`, `pan relay` and `pan reopen` exit 35 (`XSourceRefusedError`, `X_TO_ROUTE_NOTICE`) when the thread record or
-  the `--item` comes from X. The X safety gate itself is still to come (MOB-87).
+  the `--item` comes from X. The X safety gate itself is still to come.
 - `pan sessions --match` is replaced by `--show <address,...>` with `--thread`, `--channel` and
   `--requester`: the orchestrator picks the sessions and their order, pan sends at most 5 of them
   to the requester alone.
@@ -572,6 +572,14 @@ as it works.
 
 ### Fixed
 
+- `redact_paths` keeps the `/` that ends a folder path: `/Users/someone/.pan/attachments/<request>/`
+  became `.../attachments<request>/`, because the path stops at `<` and the cut dropped its closing
+  slash. It is now `.../attachments/<request>/`; a folder path on its own keeps it too
+  (`in .../repo/`). Earlier segments are still cut.
+- A test now checks that no pan logger in the test suite writes to the real `~/.pan/logs`:
+  `tests/conftest.py` already points `PAN_LOG_DIR` at a throwaway folder before pan is imported.
+  The `slack_post` lines found in the real log came from scripts run outside pytest, which use the
+  real log as pan itself does.
 - A session the request names no repo for starts in the new optional config
   `orchestrator.default_repo` when it is set. Since the pan desk runs in its own folder
   (`orchestrator.cwd`, not a git repo), `pan spawn` without `--repo` used that folder as the repo
@@ -778,7 +786,7 @@ as it works.
   the session's folder as `project_path`). Read only, never sends; any failure returns nothing.
   `check` and the "Sent to …" notice use it for sessions whose Inbox thread id is unknown; the
   listing carries no link, so usually only the name is shown. Needs a live check.
-- Messages from X may not use `to <name>:` until the X safety gate (MOB-87): `parse_route` takes the
+- Messages from X may not use `to <name>:` until the X safety gate (still to come): `parse_route` takes the
   source and `route_for_source` turns such a route into a notice, at parse time and again at drain.
 
 - Route words, parsed in code by `parse_route` (`src/pan/backend/directive.py`): `new: <task>`,

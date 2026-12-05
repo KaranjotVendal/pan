@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
 import pytest
 
-from pan.utils.logging import LOG_DIR_ENV, initialise_logger
+from pan.frontend.gateway import slack_post
+from pan.utils.logging import LOG_DIR, LOG_DIR_ENV, initialise_logger
 
 
 def _unique_name() -> str:
@@ -104,3 +107,27 @@ def test_file_handler_writes_into_the_log_dir_override(
 
     file_handler = next(h for h in logger.handlers if isinstance(h, logging.FileHandler))
     assert Path(file_handler.baseFilename) == tmp_path / "logs" / "pan.log"
+
+
+def test_the_suite_never_writes_to_the_real_log_dir() -> None:
+    # tests/conftest.py points PAN_LOG_DIR at a throwaway folder before any test module imports
+    # pan, so loggers made at import time (slack_post's among them) write there, never to the
+    # real ~/.pan/logs.
+    file_paths = [
+        Path(handler.baseFilename)
+        for name, logger in logging.root.manager.loggerDict.items()
+        if name.startswith("pan.") and isinstance(logger, logging.Logger)
+        for handler in logger.handlers
+        if isinstance(handler, logging.FileHandler)
+    ]
+    slack_post_paths = [
+        Path(handler.baseFilename)
+        for handler in slack_post.logger.handlers
+        # pytest's own log-file handler (os.devnull unless --log-file is given) is not pan's.
+        if isinstance(handler, logging.FileHandler) and handler.baseFilename != os.devnull
+    ]
+
+    assert file_paths
+    assert not [path for path in file_paths if path.is_relative_to(LOG_DIR)]
+    assert slack_post_paths
+    assert all(path.is_relative_to(tempfile.gettempdir()) for path in slack_post_paths)

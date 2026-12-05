@@ -20,7 +20,7 @@ from pan.utils.logging import initialise_logger
 logger = initialise_logger(__name__)
 
 # Text from X is someone else's text, so it must never steer a session that already exists:
-# until the X safety gate (MOB-87) is in place, X may only start new sessions.
+# until the X safety gate (still to come) is in place, X may only start new sessions.
 X_TO_ROUTE_NOTICE = "messages from X cannot use to <name>: yet; they can only start new sessions"
 
 
@@ -52,9 +52,9 @@ def refuse_x_source(
 ) -> None:
     """Raise XSourceRefusedError (exit 35) when the item pan drained as `item_id`, or a
     conversation with this id, came from X."""
-    # TODO(MOB-87): replace with the X safety gate; until then X may only start new sessions.
+    # TODO: replace with the X safety gate; until then X may only start new sessions.
     # Today only the --item check can fire: spawn always stores a Slack conversation, so no X
-    # record exists yet. The X safety gate (MOB-87) will make spawn store the item's source.
+    # record exists yet. The X safety gate, still to come, will make spawn store the item's source.
     # The commands name a conversation by its id alone, so an X record with that id refuses:
     # the gate errs on the side of refusing. The item is read whatever conversation it is in,
     # since an X item can never pass the conversation check of a Slack command.

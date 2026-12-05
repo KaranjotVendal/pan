@@ -33,7 +33,8 @@ class SpawnError(PanError): ...
 
 
 # pan has no worker brief worded for the request's source yet (only Slack has one; the X brief
-# arrives with MOB-87). Raised before anything is created, so nothing is left behind.
+# arrives with the X safety gate, still to come). Raised before anything is created, so nothing
+# is left behind.
 class BriefUnavailableError(PanError): ...
 
 
@@ -144,7 +145,7 @@ class UnansweredQuestionError(PanError): ...
 
 
 # A thread from X asked to reach a session that already exists (pan send, pan propose). Text
-# from X is someone else's text, so until the X safety gate (MOB-87) is in place X may only
+# from X is someone else's text, so until the X safety gate (still to come) is in place X may only
 # start new sessions. Nothing was sent or posted.
 class XSourceRefusedError(PanError): ...
 

@@ -272,8 +272,12 @@ def _cut_paths(text: str) -> str:
             path_end = run_end
         path = text[found.start() : path_end]
         trimmed = path.rstrip(_PATH_TRAILING_PUNCTUATION)
+        # A folder path keeps its closing `/` (`.../attachments/<request>`), so the cut part
+        # and any text after it stay apart.
+        cut = _last_part(trimmed)
+        separator = "/" if trimmed.endswith("/") and cut != "..." else ""
         pieces.append(text[position : found.start()])
-        pieces.append(f"{_last_part(trimmed)}{path[len(trimmed) :]}")
+        pieces.append(f"{cut}{separator}{path[len(trimmed) :]}")
         position = path_end
     pieces.append(text[position:])
     return "".join(pieces)
