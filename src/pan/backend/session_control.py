@@ -5,11 +5,9 @@ from pathlib import Path
 
 from pan.backend.delivery import deliver_when_ready, session_name
 from pan.backend.interface import INCOMPLETE_READ_NOTICE, read_session, resolve_target
-from pan.backend.project_routing import check_waiting_thread, forward_to_project
 from pan.backend.sessions import (
     inbox_thread_known,
     joins_by_address,
-    joins_terminal,
     session_record_for,
 )
 from pan.backend.spawn import (
@@ -56,7 +54,6 @@ from pan.core.models import (
     BranchStatus,
     Conversation,
     InboxThread,
-    ProjectHandoff,
     ReplyMode,
     StatusState,
     Terminal,
@@ -181,7 +178,6 @@ def send_to_session(
     clock: Clock,
     retry_choice: str | None = None,
     label: str | None = None,
-    handoff: ProjectHandoff | None = None,
 ) -> ThreadRecord:
     # `pan send --to <selector>`: send the task to the live session the selector names exactly
     # (address, name, or Herdr label or space; see resolve_target), pan's own or a desk
@@ -193,8 +189,7 @@ def send_to_session(
     # sent.
     # On success the thread's status message says Working, and the session's Inbox thread and
     # terminal go to the requester only. `label` is the status message's task when it is not
-    # `text` itself, and `handoff` the project that handed the session this work (`pan
-    # handoff`); a plain send by name ties the session with no project.
+    # `text` itself.
     terminals = terminal_host.list_terminals()
     try:
         target = resolve_target(selector, terminals)
@@ -204,18 +199,9 @@ def send_to_session(
 
     name = session_name(target)
     # The thread's current record: its status message is the one to edit, wherever the work
-    # goes. When it waits for a project's orchestrator and the person names that orchestrator,
-    # the waiting record becomes this session's record (its wait cleared below), so it is not
-    # replaced by a second record under the same key.
+    # goes.
     current = thread_map.get(conversation)
     session_record = session_record_for(target, thread_map.records())
-    if (
-        session_record is None
-        and current is not None
-        and current.awaiting_handoff
-        and joins_terminal(current, target)
-    ):
-        session_record = current
     found_thread: InboxThread | None = None
     looked_up_name: str | None = None
     if (
@@ -265,7 +251,6 @@ def send_to_session(
             status_label=label if label is not None else status_label(text),
             task_started_at=now,
             status_message_ts=current.status_message_ts if current is not None else None,
-            handoff=handoff,
         )
     else:
         same_thread = session_record.conversation.key == conversation.key
@@ -288,8 +273,6 @@ def send_to_session(
                 if same_thread
                 else None
             ),
-            # Sent by name: whatever project handed it work before, this tie is not that.
-            "handoff": handoff,
         }
         if not session_record.started_by_pan:
             # No hooks report a desk session's turns; it was just given work.
@@ -335,24 +318,11 @@ def follow_up_to_session(
     # `reply_in_slack` switches the thread to the reply-in-Slack mode, saved right after the
     # text is typed, so the Stop hook posts this answer; a busy or blocked refusal leaves the
     # record unchanged. Without it the mode is left as it is (never back to on demand). Once
-    # typed, the follow-up is the thread's task and its status message says Working. A thread
-    # still waiting for a project's orchestrator to pick a stream forwards it to that
-    # orchestrator again (project_routing.forward_to_project).
+    # typed, the follow-up is the thread's task and its status message says Working.
     record = thread_map.get(conversation)
     if record is None or not record.tied:
         reporter.report(conversation, ThreadNotice(reason=ThreadNoticeReason.THREAD_NOT_TIED))
         raise ThreadNotFoundError(f"no tied session for thread_ts={conversation.id}")
-    if record.awaiting_handoff:
-        # No stream is picked yet: the follow-up goes to the project's orchestrator again.
-        return forward_to_project(
-            record=record,
-            text=text,
-            terminal_host=terminal_host,
-            thread_map=thread_map,
-            reporter=reporter,
-            clock=clock,
-            reply_in_slack=reply_in_slack,
-        )
     terminal = _live_terminal(terminal_host, record)
     if terminal is None:
         if not record.started_by_pan:
@@ -633,16 +603,6 @@ def check_thread(
     record = thread_map.get(conversation)
     if record is None or not record.tied:
         reporter.report(conversation, ThreadNotice(reason=ThreadNoticeReason.THREAD_NOT_TIED))
-        return
-    if record.awaiting_handoff:
-        # Nothing the project's orchestrator says belongs in the thread.
-        check_waiting_thread(
-            record=record,
-            terminal_host=terminal_host,
-            thread_map=thread_map,
-            reporter=reporter,
-            clock=clock,
-        )
         return
     record = _with_inbox_link(record, inbox_directory, thread_map)
     terminal = _live_terminal(terminal_host, record)

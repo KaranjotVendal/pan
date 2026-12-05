@@ -251,29 +251,3 @@ def test_periodic_sweep_keeps_running_after_a_failing_action() -> None:
     timer_factory.timers[1].fire()
 
     assert calls == [True, True]
-
-
-def test_start_runs_the_sweep_while_the_watcher_runs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # The mocked Observer's join returns at once, as if the watcher stopped: the sweep was
-    # started on its own daemon timer and is cancelled with it.
-    monkeypatch.setattr("pan.frontend.watcher.Observer", Mock)
-    timer_factory = FakeTimerFactory()
-
-    WatchdogInboxWatcher(
-        FakeTerminalHost(),
-        "pan-desk",
-        tmp_path / "inbox",
-        timer_factory=timer_factory,
-        sweep=lambda: None,
-        sweep_interval_seconds=15.0,
-    ).start()
-
-    (timer,) = timer_factory.timers
-    assert (timer.interval, timer.started, timer.daemon, timer.cancelled) == (
-        15.0,
-        True,
-        True,
-        True,
-    )

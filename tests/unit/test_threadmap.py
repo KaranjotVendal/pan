@@ -13,7 +13,6 @@ import pytest
 from pan.core.errors import ThreadNotFoundError
 from pan.core.models import (
     Conversation,
-    ProjectHandoff,
     ReplyMode,
     ThreadRecord,
     ThreadSource,
@@ -621,42 +620,34 @@ def test_a_flat_record_from_before_conversation_loads_and_is_rewritten_in_the_ne
     assert reloaded.status is WorkerStatus.IDLE
 
 
-_WAITING = _record(terminal_name="atlas-orch").model_copy(
-    update={"handoff": ProjectHandoff(project="atlas", project_root="t12")}
-)
-_WAITING_CONVERSATION = _WAITING.conversation
+_TIED = _record(terminal_name="atlas-orch")
+_TIED_CONVERSATION = _TIED.conversation
 
 
 _THREAD_MAP_WRITES: dict[str, Callable[[FileThreadMap], object]] = {
     "put": lambda thread_map: thread_map.put(_record(thread_ts="1718000000.000900")),
     "tie": lambda thread_map: thread_map.tie(_record(thread_ts="1718000000.000900")),
-    "untie": lambda thread_map: thread_map.untie(_WAITING_CONVERSATION),
+    "untie": lambda thread_map: thread_map.untie(_TIED_CONVERSATION),
     "update_status": lambda thread_map: thread_map.update_status(
-        _WAITING_CONVERSATION, WorkerStatus.IDLE
+        _TIED_CONVERSATION, WorkerStatus.IDLE
     ),
     "set_reply_mode": lambda thread_map: thread_map.set_reply_mode(
-        _WAITING_CONVERSATION, ReplyMode.SLACK
+        _TIED_CONVERSATION, ReplyMode.SLACK
     ),
     "record_status_message": lambda thread_map: thread_map.record_status_message(
-        _WAITING_CONVERSATION, "1718000000.000500"
+        _TIED_CONVERSATION, "1718000000.000500"
     ),
     "record_posted_answer": lambda thread_map: thread_map.record_posted_answer(
-        _WAITING_CONVERSATION, "digest"
+        _TIED_CONVERSATION, "digest"
     ),
     "record_task": lambda thread_map: thread_map.record_task(
-        _WAITING_CONVERSATION, "label", datetime(2026, 7, 16, 11, 0, 0, tzinfo=UTC)
+        _TIED_CONVERSATION, "label", datetime(2026, 7, 16, 11, 0, 0, tzinfo=UTC)
     ),
     "record_inbox_thread": lambda thread_map: thread_map.record_inbox_thread(
-        _WAITING_CONVERSATION, "thread-1", None
+        _TIED_CONVERSATION, "thread-1", None
     ),
     "record_session": lambda thread_map: thread_map.record_session(
-        _WAITING_CONVERSATION, "session-9", None
-    ),
-    "mark_handoff_nudged": lambda thread_map: thread_map.mark_handoff_nudged(
-        _WAITING_CONVERSATION, session_name="atlas-orch"
-    ),
-    "end_handoff_wait": lambda thread_map: thread_map.end_handoff_wait(
-        _WAITING_CONVERSATION, session_name="atlas-orch"
+        _TIED_CONVERSATION, "session-9", None
     ),
 }
 
@@ -667,7 +658,7 @@ def test_every_write_waits_for_the_lock_another_process_holds(
 ) -> None:
     threads_path = tmp_path / "threads.json"
     thread_map = FileThreadMap(threads_path, FakeClock(datetime(2026, 7, 16, 10, 0, tzinfo=UTC)))
-    thread_map.tie(_WAITING)
+    thread_map.tie(_TIED)
     before = threads_path.read_text()
     writer = threading.Thread(target=write, args=(thread_map,))
 
@@ -685,17 +676,38 @@ def test_every_write_waits_for_the_lock_another_process_holds(
     assert threads_path.read_text() != before
 
 
-def test_untying_a_waiting_thread_ends_its_wait(tmp_path: Path) -> None:
-    thread_map = FileThreadMap(
-        tmp_path / "threads.json", FakeClock(datetime(2026, 7, 16, 10, 0, tzinfo=UTC))
-    )
-    thread_map.tie(_WAITING)
+# A record from before decision 0006 that still waited for a project's orchestrator to pick a
+# stream (`handoff.awaiting`, true when missing), and one already handed on to a stream.
+_OLD_HANDOFF = {"project": "atlas", "project_root": "t12", "thread_link": None, "nudged": False}
 
-    thread_map.tie(_record(thread_ts=_WAITING_CONVERSATION.id, terminal_name="stream-login"))
 
-    waiting = thread_map.get(_WAITING_CONVERSATION, session_name="atlas-orch")
-    assert waiting is not None
-    assert (waiting.tied, waiting.handoff) == (False, None)
+@pytest.mark.parametrize(
+    "handoff, expected_tied",
+    [
+        ({**_OLD_HANDOFF, "awaiting": True}, False),
+        (_OLD_HANDOFF, False),
+        ({**_OLD_HANDOFF, "awaiting": False}, True),
+        (None, True),
+    ],
+    ids=["awaiting", "awaiting-by-default", "handed-on", "none"],
+)
+def test_a_record_from_the_project_handoff_loads_untied_while_it_waited(
+    tmp_path: Path, handoff: dict[str, object] | None, expected_tied: bool
+) -> None:
+    payload = _record(terminal_name="atlas-orch").model_dump(mode="json")
+    payload["handoff"] = handoff
+    threads_path = tmp_path / "threads.json"
+    threads_path.write_text(json.dumps({"slack:1718000000.000100:atlas-orch": payload}))
+    thread_map = FileThreadMap(threads_path, FakeClock(datetime(2026, 7, 16, tzinfo=UTC)))
+
+    loaded = thread_map.get(_TIED_CONVERSATION, session_name="atlas-orch")
+    thread_map.update_status(_TIED_CONVERSATION, WorkerStatus.IDLE, session_name="atlas-orch")
+
+    assert loaded is not None
+    assert loaded.tied is expected_tied
+    # The old key is dropped on the next write.
+    (stored,) = json.loads(threads_path.read_text()).values()
+    assert "handoff" not in stored
 
 
 @pytest.mark.parametrize(

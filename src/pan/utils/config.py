@@ -28,10 +28,6 @@ READ_FULL_HISTORY_LINES = 5000
 # The watcher wakes the orchestrator once the inbox has been quiet this long, so a burst of
 # filesystem events (or several items arriving together) becomes a single wake.
 WATCHER_DEBOUNCE_SECONDS = 1.0
-# How often the watcher checks threads handed to a project for an orchestrator whose turn
-# ended without picking a stream (backend.project_routing.nudge_unhanded_threads). One thread
-# map read per check; hc is asked only while a thread waits.
-HANDOFF_SWEEP_SECONDS = 15.0
 
 # The launchd agents `pan service` installs, in install order: the gateway, the Telegram
 # gateway and the watcher are KeepAlive services, and `up` runs `pan up` once at login (it needs

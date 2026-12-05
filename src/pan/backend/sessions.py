@@ -116,13 +116,8 @@ def joins_terminal(record: ThreadRecord, terminal: Terminal) -> bool:
 def session_record_for(terminal: Terminal, records: list[ThreadRecord]) -> ThreadRecord | None:
     # The record pan keeps for the session in this terminal (pan's own or a desk session),
     # joined by address or by name under the rules of joins_terminal; a tied record wins,
-    # then the newest. A thread waiting for a project's orchestrator to pick a stream is the
-    # project's, not that session's, so its record never counts as the orchestrator's.
-    matches = [
-        record
-        for record in records
-        if not record.awaiting_handoff and joins_terminal(record, terminal)
-    ]
+    # then the newest.
+    matches = [record for record in records if joins_terminal(record, terminal)]
     return _preferred(matches)
 
 
@@ -131,9 +126,7 @@ def _match_record(terminal: Terminal, records: list[ThreadRecord]) -> ThreadReco
     # joins_by_address / joins_by_name), then, for pan's own workers with no recorded address
     # only, the worktree path against the terminal's launch folder. A record whose address
     # names another terminal never joins by worktree alone, so a new, differently named
-    # terminal in a killed worker's worktree does not inherit its record. A thread waiting
-    # for a project's orchestrator is the project's, so it never joins the orchestrator.
-    records = [record for record in records if not record.awaiting_handoff]
+    # terminal in a killed worker's worktree does not inherit its record.
     by_address = [record for record in records if joins_by_address(record, terminal)]
     if by_address:
         return _preferred(by_address)

@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from pan.backend.directive import is_decline, picks_number, says_yes
-from pan.backend.project_routing import ThreadLinkLookup, hand_to_project
+from pan.backend.project_routing import send_to_project
 from pan.backend.session_control import send_to_session
 from pan.backend.sessions import project_map_or_empty
 from pan.core.errors import (
@@ -352,12 +352,12 @@ def confirm_session(
     reporter: Reporter,
     clock: Clock,
     project_map_source: ProjectMapSource,
-    thread_link: ThreadLinkLookup | None = None,
 ) -> ThreadRecord | None:
     # The person's `yes` or number for the thread's open question, as the orchestrator read
     # their reply: send the stored task to the chosen session through the normal send path
-    # (the thread is tied to it), or hand it to the chosen project (the thread then waits for
-    # its orchestrator, see project_routing), then clear the question. Refused with nothing posted until
+    # (the thread is tied to it, and its record returned), or send it plainly to the chosen
+    # project's orchestrator (nothing is tied and None is returned, see project_routing),
+    # then clear the question. Refused with nothing posted until
     # the drain has seen the requester reply (answered_at). A choice that picks nothing (`yes`
     # to several, a number out of range) asks again. A busy session or one waiting on a prompt is refused as usual, but
     # the question stays open and the reply says to answer again later. A chosen session no
@@ -389,19 +389,15 @@ def confirm_session(
         reporter.report(conversation, gone_notice)
         raise TargetNotFoundError(f"proposed session {candidate.address} is gone")
     logger.info(f"confirmed session conversation={conversation.key} terminal={candidate.address}")
+    tied: ThreadRecord | None = None
     try:
         if candidate.project is not None:
-            tied = hand_to_project(
+            send_to_project(
                 conversation=conversation,
                 selector=candidate.address,
                 text=pending.task,
-                requester=pending.requester,
-                reply_in_slack=pending.reply_in_slack,
-                thread_link=thread_link if thread_link is not None else lambda: None,
                 terminal_host=terminal_host,
-                thread_map=thread_map,
                 reporter=reporter,
-                clock=clock,
                 project_map_source=project_map_source,
                 retry_choice=choice,
             )

@@ -292,6 +292,21 @@ as it works.
 
 ### Changed
 
+- A project request is now sent plainly to the project's orchestrator (decision 0006, which
+  supersedes 0004's handoff). When the person confirms "Send this to the <project> project?"
+  (`pan propose --project-candidate`, then `pan confirm`), or `pan send --project` names the
+  project exactly, pan types the task once into the orchestrator under a neutral header ("From
+  Slack, for the <project> project (a request the person confirmed; reply in your own thread,
+  nothing goes back to Slack):", or "From Telegram"), with no pan commands, thread ids or links,
+  and posts "Sent to <orchestrator>; it will answer in its own thread." Nothing is tied and
+  nothing comes back: the orchestrator answers in its own Inbox thread, and the thread's next
+  message starts fresh. Busy (exit 26) and prompt-waiting (exit 23) orchestrators are refused as
+  before; the confirm and `--item` gates are unchanged. `project_routing.hand_to_project` is now
+  `send_to_project`; `confirm_session` returns None for a project and no longer takes
+  `thread_link`. The orchestrating skill's project route is now: propose, and on yes
+  `pan confirm` sends it and pan posts that it was sent; nothing else. Thread-map records from
+  the handoff still load: one still waiting for a stream loads untied, one already handed on
+  keeps its tie, and the old `handoff` key is dropped on the next write.
 - `slack/manifest.yaml` matches the live app: `always_online: false`, `agent_view` and
   `code_channels` features, scopes `reactions:read`, `assistant:write` and `code_channels:manage`
   added, events `agent_session_stopped`, `app_home_opened`, `app_context_changed` and
@@ -491,6 +506,15 @@ as it works.
 
 ### Removed
 
+- The project handoff (decision 0004's project routing, superseded by 0006): `pan handoff` and
+  `backend/handoff.py`, `ProjectHandoff`, `ThreadRecord.handoff` and `awaiting_handoff`, the
+  follow-up and `check` paths for a waiting thread, the hooks' skip for one, the watcher's
+  "No stream picked yet" sweep (`HANDOFF_SWEEP_SECONDS`; `WatchdogInboxWatcher` no longer takes
+  `sweep`), `ThreadMap.mark_handoff_nudged` and `end_handoff_wait`, the notices "No stream picked
+  yet" and "The <project> orchestrator has ended", the "Handed to ..." status line
+  (`StatusChanged.project` and `awaiting_handoff`, `handoff_line`), the drain tie's `project` and
+  `awaiting_handoff`, and `NotAwaitingHandoffError`, `HandoffTargetNotFoundError` and
+  `TargetInOtherProjectError`. Exit codes 37, 38 and 39 are retired and not reused.
 - `pan share` and the iPhone "Send to pan" shortcut (Run Script Over SSH with a forced command), in
   favour of sharing links from the iPhone share sheet straight to pan's Telegram bot. Gone with
   it: `frontend/share.py`, `ShareConfig` and `PanConfig.share`, `InvalidShareError`,

@@ -112,22 +112,6 @@ def status_context_text(
     return " · ".join(parts)
 
 
-def handoff_line(
-    session_name: str,
-    project: str | None,
-    *,
-    awaiting_handoff: bool,
-    escape: Callable[[str], str] = escape_mrkdwn,
-) -> str | None:
-    # "Handed to <project>" while the project's orchestrator picks a stream, then "Handed to
-    # <stream> in <project>"; None for a thread never handed to a project.
-    if project is None:
-        return None
-    if awaiting_handoff:
-        return f"Handed to {escape(project)}"
-    return f"Handed to {escape(session_name)} in {escape(project)}"
-
-
 def status_blocks(
     state: StatusState,
     *,
@@ -137,20 +121,14 @@ def status_blocks(
     now: datetime,
     replies_in_thread: bool = False,
     detail: str | None = None,
-    project: str | None = None,
-    awaiting_handoff: bool = False,
 ) -> list[dict[str, Any]]:
     # A section with the state in bold and the task label under it (and, when waiting, what
-    # the session waits for; for a thread handed to a project, where the work went), then a
-    # context line: session name, elapsed and updated time.
+    # the session waits for), then a context line: session name, elapsed and updated time.
     lines = [f"*{STATUS_TITLES[state]}*"]
     if label:
         lines.append(escape_mrkdwn(label))
     if detail:
         lines.append(f"_{escape_mrkdwn(status_label(detail))}_")
-    handed_line = handoff_line(session_name, project, awaiting_handoff=awaiting_handoff)
-    if handed_line is not None:
-        lines.append(handed_line)
     context = status_context_text(
         session_name=session_name,
         started_at=started_at,
@@ -407,10 +385,6 @@ EXPIRED_REPLY = "Not sent: that question expired. Send the message again."
 # An action refused because the message it rests on (--item) cannot be used: unknown, not the
 # sender's newest in the thread, or not from the requester. No session names or paths.
 UNUSABLE_ITEM_REPLY = "I couldn't act on that message; please send the request again."
-# Posted once when a project's orchestrator ended its turn without picking a stream.
-_NO_STREAM_PICKED_TEMPLATE = (
-    "No stream picked yet. Name one with {quote}{mention}to <stream>{quote}."
-)
 # How to start new work instead, offered when a `to` selector matches no session at all.
 _NEW_WORK_WORDS = "new: <your text>"
 
@@ -420,7 +394,6 @@ _THREAD_NOTICE_TEMPLATES: dict[ThreadNoticeReason, str] = {
     ThreadNoticeReason.QUESTION_EXPIRED: EXPIRED_REPLY,
     ThreadNoticeReason.NOT_SENT: NOT_SENT_REPLY,
     ThreadNoticeReason.MESSAGE_UNUSABLE: UNUSABLE_ITEM_REPLY,
-    ThreadNoticeReason.NO_STREAM_PICKED: _NO_STREAM_PICKED_TEMPLATE,
     ThreadNoticeReason.INTERRUPT_NOT_ALLOWED: (
         "Only the person who started this session can interrupt it."
     ),
@@ -454,10 +427,7 @@ _SESSION_NOTICE_TEMPLATES: dict[SessionNoticeReason, str] = {
     ),
     SessionNoticeReason.WORKTREE_UNREADABLE: "Could not read {name}'s worktree; kept it.",
     SessionNoticeReason.PROPOSED_SESSION_GONE: "{name} is no longer running; not sent",
-    SessionNoticeReason.PROJECT_ORCHESTRATOR_ENDED: (
-        "The {name} orchestrator has ended. Name a session with {quote}{mention}to <name>{quote} "
-        "or start fresh with {quote}{mention}new: <your text>{quote}."
-    ),
+    SessionNoticeReason.SENT_TO_PROJECT: "Sent to {name}; it will answer in its own thread.",
     SessionNoticeReason.INTERRUPTED: "Interrupted {name}; the session is still open.",
     SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION: (
         "pan did not start {name}, so it never interrupts it."
@@ -473,7 +443,6 @@ def _filled(template: str, markup: TextMarkup, **values: str) -> str:
 
 
 UNTIED_THREAD_REPLY = _filled(_UNTIED_THREAD_TEMPLATE, SLACK_MARKUP)
-NO_STREAM_PICKED_REPLY = _filled(_NO_STREAM_PICKED_TEMPLATE, SLACK_MARKUP)
 NEW_WORK_HINT = f"{SLACK_MARKUP.mention}{_NEW_WORK_WORDS}"
 
 # The events slack_reporter posts as one plain line in the thread.

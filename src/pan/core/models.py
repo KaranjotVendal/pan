@@ -231,26 +231,6 @@ class ReplyIndexEntry(BaseModel, frozen=True):
     recorded_at: datetime
 
 
-class ProjectHandoff(BaseModel, frozen=True):
-    # A thread handed to a project (backend.project_routing): `project` is the project's label
-    # and `project_root` its root's address, the orchestrator the task was typed into. While
-    # `awaiting` the thread waits for that orchestrator to pick a stream (`pan handoff`), and
-    # nothing the orchestrator says reaches the thread. `thread_link` is the thread's Slack
-    # link given to it, `orchestrator_turn` its finished-turn count when the task was typed (a
-    # higher count with the orchestrator idle means its turn ended) and `nudged` whether pan
-    # has said no stream was picked. `task` is what the person asked for (with any follow-ups
-    # sent while it waited), which `pan handoff` types into the stream. Once handed on, the
-    # stream's record keeps `project` (not awaiting) so its status message says where the work
-    # went.
-    project: str
-    project_root: str
-    awaiting: bool = True
-    thread_link: str | None = None
-    task: str | None = None
-    orchestrator_turn: int | None = None
-    nudged: bool = False
-
-
 # Keys only a herdr-era thread record carries. Such a record points at a herdr pane that
 # no longer exists, so it loads as lost (FAILED) and is never driven.
 _LEGACY_RECORD_KEYS = frozenset({"workspace_name", "workspace_id", "pane_ids", "morcli_session"})
@@ -296,17 +276,25 @@ class ThreadRecord(BaseModel):
     # A digest of the last answer pan posted to the thread (Stop hook or `check`), so the same
     # answer is never posted twice. None until one is posted.
     last_answer_digest: str | None = None
-    # Set when the thread was handed to a project (see ProjectHandoff); None otherwise.
-    handoff: ProjectHandoff | None = None
-
-    @property
-    def awaiting_handoff(self) -> bool:
-        return self.handoff is not None and self.handoff.awaiting
 
     @model_validator(mode="before")
     @classmethod
     def _load_legacy_record(cls, raw: Any) -> Any:
-        return _load_legacy_herdr_record(_lift_flat_conversation(raw))
+        return _load_handoff_record(_load_legacy_herdr_record(_lift_flat_conversation(raw)))
+
+
+def _load_handoff_record(raw: Any) -> Any:
+    # A record written while pan handed threads to a project's orchestrator (decision 0004,
+    # replaced by 0006) may carry a `handoff`. One still waiting for the orchestrator to pick a
+    # stream (`awaiting`, true when missing) loads untied, so the thread's next message starts
+    # fresh; one already handed on to a stream keeps its tie. The key itself is dropped.
+    if not isinstance(raw, dict) or "handoff" not in raw:
+        return raw
+    upgraded = {key: value for key, value in raw.items() if key != "handoff"}
+    handoff = raw["handoff"]
+    if isinstance(handoff, dict) and handoff.get("awaiting", True):
+        upgraded["tied"] = False
+    return upgraded
 
 
 def _load_legacy_herdr_record(raw: Any) -> Any:
@@ -332,7 +320,7 @@ class ConfirmationCandidate(BaseModel, frozen=True):
     where: str | None = None
     label: str
     # Set when the candidate is a project rather than a session: the project's label, and
-    # `address` is its orchestrator. Confirming it hands the task to that project.
+    # `address` is its orchestrator. Confirming it sends the task plainly to that orchestrator.
     project: str | None = None
 
 

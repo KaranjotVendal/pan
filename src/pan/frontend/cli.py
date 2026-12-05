@@ -29,10 +29,9 @@ from pan.backend.gates import (
     require_named_target,
     require_requesters_message,
 )
-from pan.backend.handoff import handoff_thread
 from pan.backend.interface import read_session, relay_to_session
 from pan.backend.lifecycle import bring_up
-from pan.backend.project_routing import hand_to_project, nudge_unhanded_threads
+from pan.backend.project_routing import send_to_project
 from pan.backend.service import (
     install_services,
     resolve_pan_binary,
@@ -62,11 +61,9 @@ from pan.core.errors import (
     CredentialsError,
     DiscardNotRequestedError,
     GitWorktreeError,
-    HandoffTargetNotFoundError,
     InboxError,
     InterruptNotRequestedError,
     NoExactMatchError,
-    NotAwaitingHandoffError,
     NotPanSessionError,
     PanError,
     PrivateMessageError,
@@ -77,7 +74,6 @@ from pan.core.errors import (
     SpawnError,
     TargetAmbiguousError,
     TargetBlockedError,
-    TargetInOtherProjectError,
     TargetNotFoundError,
     TelegramPostError,
     TerminalGoneError,
@@ -98,7 +94,6 @@ from pan.core.models import (
     SessionSummary,
     SlackCredentials,
     TelegramCredentials,
-    ThreadSource,
     WorkerStatus,
 )
 from pan.core.seams import Reporter, ThreadMap
@@ -176,9 +171,6 @@ _EXIT_CODES: dict[type[PanError], int] = {
     UnansweredQuestionError: 34,
     XSourceRefusedError: 35,
     BriefUnavailableError: 36,
-    NotAwaitingHandoffError: 37,
-    HandoffTargetNotFoundError: 38,
-    TargetInOtherProjectError: 39,
     ProjectMapUnavailableError: 40,
     TelegramPostError: 44,
     InterruptNotRequestedError: 45,
@@ -225,24 +217,12 @@ def telegram_whoami() -> None:
 
 @app.command()
 def watcher() -> None:
-    """Run the inbox watcher that nudges the orchestrator (blocking; launchd-supervised). It
-    also checks, every few seconds, threads handed to a project whose orchestrator ended its
-    turn without picking a stream, and says so once in each."""
+    """Run the inbox watcher that nudges the orchestrator (blocking; launchd-supervised)."""
     wiring = load_wiring()
-
-    def nudge_unhanded() -> None:
-        nudge_unhanded_threads(
-            thread_map=wiring.thread_map,
-            terminal_host=wiring.terminal_host,
-            open_reporter=lambda: wiring.reporter,
-            clock=wiring.clock,
-        )
-
     WatchdogInboxWatcher(
         wiring.terminal_host,
         wiring.config.orchestrator.terminal,
         wiring.config.paths.inbox,
-        sweep=nudge_unhanded,
     ).start()
 
 
@@ -840,8 +820,8 @@ def send(
         None,
         "--project",
         help=(
-            "a project's label (or its orchestrator's exact address or name): hand the task to "
-            "that project's orchestrator, which picks the stream"
+            "a project's label (or its orchestrator's exact address or name): send the task "
+            "plainly to that project's orchestrator, which answers in its own thread"
         ),
     ),
     task: str = typer.Option(..., "--task"),
@@ -866,21 +846,20 @@ def send(
     answers in Slack (never back). A busy or blocked session gets a short reply and
     nothing is typed; a session pan did not start gets one line on top saying the text came
     from Slack and which Inbox thread to use. A thread from X exits 35: X may only start new
-    sessions. --project instead hands the task to a project's orchestrator, with the same
-    checks (the project's label, or its orchestrator's exact address or name, in the person's
-    message; else exit 28): the thread waits for it to run pan handoff, and nothing it says
-    reaches the thread until then. A follow-up while it waits goes to it again. Exit 40: pan
-    cannot read the project map (herdrmap is unavailable, the error says why); nothing was sent,
-    and a session can still be named with --to."""
+    sessions. --project instead sends the task once, plainly (no pan commands, no thread ids),
+    to a project's orchestrator, with the same checks (the project's label, or its
+    orchestrator's exact address or name, in the person's message; else exit 28), and posts
+    that it was sent. The orchestrator answers in its own Inbox thread; nothing comes back and
+    nothing is tied, so the thread's next message starts fresh. Exit 40: pan cannot read the
+    project map (herdrmap is unavailable, the error says why); nothing was sent, and a session
+    can still be named with --to."""
     if to is not None and project is not None:
         raise typer.BadParameter("pass at most one of --to or --project")
     wiring = load_wiring()
     conversation = conversation_for(thread, channel)
     refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
     if project is not None:
-        _hand_to_named_project(
-            wiring, conversation, project, task, requester, item, reply_in_slack=reply_in_slack
-        )
+        _send_to_named_project(wiring, conversation, project, task, requester, item)
         return
     if to is None:
         follow_up_to_session(
@@ -916,24 +895,15 @@ def send(
     )
 
 
-def thread_link(wiring: Wiring, conversation: Conversation) -> str | None:
-    # The thread's Slack link; None for a Telegram chat, which has no message links.
-    if conversation.source is ThreadSource.TELEGRAM:
-        return None
-    return wiring.slack.permalink(conversation.slack_channel(), conversation.id)
-
-
-def _hand_to_named_project(
+def _send_to_named_project(
     wiring: Wiring,
     conversation: Conversation,
     project: str,
     task: str,
     requester: str | None,
     item: str | None,
-    *,
-    reply_in_slack: bool,
 ) -> None:
-    named_in = require_named_target(
+    require_named_target(
         newest_drained_item(wiring.drained_log, item, conversation),
         action="send",
         item_id=item,
@@ -942,73 +912,14 @@ def _hand_to_named_project(
         conversation=conversation,
         open_reporter=lambda: wiring.reporter_for(conversation),
     )
-    hand_to_project(
+    send_to_project(
         conversation=conversation,
         selector=project,
         text=task,
-        requester=named_in.author,
-        reply_in_slack=reply_in_slack,
-        thread_link=lambda: thread_link(wiring, conversation),
         terminal_host=wiring.terminal_host,
-        thread_map=wiring.thread_map,
         reporter=wiring.reporter_for(conversation),
-        clock=wiring.clock,
         project_map_source=wiring.project_map_source,
     )
-
-
-@app.command()
-def handoff(
-    thread: str = typer.Option(..., "--thread"),
-    channel: str = typer.Option(..., "--channel"),
-    to: str = typer.Option(
-        ..., "--to", help="the stream (or the orchestrator itself): its exact address or name"
-    ),
-    item: str | None = typer.Option(
-        None,
-        "--item",
-        help="when the person named the stream: the inbox item id of their message",
-    ),
-    note: str | None = typer.Option(
-        None, "--note", help="the orchestrator's own instructions, typed after the task"
-    ),
-) -> None:
-    """Pass a thread handed to a project to the session its orchestrator picked: type the
-    task (then --note, then the thread's link) into it under the usual "from Slack" line, as
-    pan send --to does, and tie the thread to it; its status message says where the work went.
-    Handed to the orchestrator itself, nothing is typed. Exit 37: the thread is not waiting for
-    a handoff. Exit 38: no live agent session has that exact address or terminal name. Exit 39:
-    that session is in another project or in none. Exit 26 or 23: the session is busy or waiting
-    on a prompt; pan replied and the thread keeps waiting. With --item, the name must be in the
-    message of the person who asked for the work, their newest in the thread (else exit 28).
-    Exit 40: pan cannot read the project map (herdrmap is unavailable); nothing was tied."""
-    wiring = load_wiring()
-    conversation = conversation_for(thread, channel)
-    if item is not None:
-        refuse_x_source(wiring.thread_map, wiring.drained_log, item, thread)
-        waiting = wiring.thread_map.get(conversation)
-        require_named_target(
-            newest_drained_item(wiring.drained_log, item, conversation),
-            action="handoff",
-            item_id=item,
-            target=to,
-            # Only the person who asked for the work may pick its stream.
-            requester=waiting.requester if waiting is not None else None,
-            conversation=conversation,
-            open_reporter=lambda: wiring.reporter_for(conversation),
-        )
-    record = handoff_thread(
-        conversation=conversation,
-        selector=to,
-        terminal_host=wiring.terminal_host,
-        thread_map=wiring.thread_map,
-        inbox_directory=wiring.inbox_directory,
-        reporter=wiring.reporter_for(conversation),
-        clock=wiring.clock,
-        project_map_source=wiring.project_map_source,
-        note=note,
-    )
-    typer.echo(f"handed thread {thread} to {record.terminal_name}")
 
 
 @app.command()
@@ -1027,7 +938,8 @@ def propose(
         "--project-candidate",
         help=(
             "a proposed project, by its orchestrator's terminal address; repeat for up to 3, "
-            "most likely first; confirming one hands the task to that project"
+            "most likely first; confirming one sends the task plainly to that project's "
+            "orchestrator"
         ),
     ),
     requester: str = typer.Option(
@@ -1089,7 +1001,8 @@ def confirm(
 ) -> None:
     """Act on the requester's reply to the thread's open question from pan propose. --choice
     sends the stored task to the chosen session (busy and prompt refusals still apply) and ties
-    the thread to it; it exits 34, with nothing sent or posted, until pan inbox drain has seen
+    the thread to it, or for a chosen project sends it plainly to its orchestrator, ties
+    nothing and posts that it was sent; it exits 34, with nothing sent or posted, until pan inbox drain has seen
     the requester reply in the thread. --cancel drops the question and posts Not sent. Exit 40: the
     choice is a project and pan cannot read the project map (herdrmap is unavailable); nothing
     was sent, and the question and its answer stay open to confirm again later."""
@@ -1110,7 +1023,6 @@ def confirm(
     confirm_session(
         conversation=conversation,
         choice=normalized_choice,
-        thread_link=lambda: thread_link(wiring, conversation),
         terminal_host=wiring.terminal_host,
         thread_map=wiring.thread_map,
         inbox_directory=wiring.inbox_directory,

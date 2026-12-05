@@ -40,10 +40,8 @@ Drains the inbox exactly once and prints a list (empty: stop). Handle the entrie
 - `text`: what the person typed, with the `@pan` mention, a trailing client signature and phone
   punctuation cleaned (`—discard` reads `--discard`). Read this, not `raw_text`.
 - `tie`: `null`, or the session this thread's work belongs to: `session`, `terminal_address`,
-  `status` (`spawning`, `running`, `idle`, `blocked`, `done`, `failed`), `note`, `project` and
-  `awaiting_handoff`. Follow the note: one thread, one session; never start a second session for
-  the same work. `awaiting_handoff` true: the thread was handed to `project` and waits for its
-  orchestrator (`session`) to pick a stream.
+  `status` (`spawning`, `running`, `idle`, `blocked`, `done`, `failed`) and `note`. Follow the
+  note: one thread, one session; never start a second session for the same work.
 - `open_question`: `null`, or pan's open "Send this to ...?" question in this thread: `selector`,
   `task`, `requester`, `candidates` (`number`, `label`, `address`), `answered_by_requester` and
   `answer_text` (their latest reply since pan asked).
@@ -95,8 +93,8 @@ terminal) or about work a running session is already doing (`name`, `goal`, `las
 address>` for a project or `--candidate <address>` for a session, never both. A yes is confirmed
 as usual. When their answer to that question is a no, cancel it (`pan confirm --cancel`) and then
 start the session for `open_question.task` as below. With no clear match, start the session as
-below without asking; so too when pan replies that no session matches. This is the only
-proposal that does not follow an exit 28.
+below without asking; so too when pan replies that no session matches. A yes to a project sends
+it there plainly (see Send to a project).
 
 **Start a new session** (untied thread, or the person asked for a new one; the tie moves):
 
@@ -132,40 +130,19 @@ checks the name against the message it drained as `--item`. Exit 28: no exact ma
 label, or a name not in that message. Nothing was sent: propose. Exit 26 or 23: pan replied; do
 nothing more. Exit 35: the thread is from X, which may only start new sessions; do nothing more.
 
-**Hand to a project** (the person names a project, or their task plainly belongs to one, and
+**Send to a project** (the person names a project, or their task plainly belongs to one, and
 they did not name one session exactly). A project is a `project` in `pan sessions --json`: an
 orchestrator (`role` `orchestrator`) and its streams. A standalone session has `project` null and
-is never handed work as a project: send to it or start one. A name that is one session's exact
+is never sent work as a project: send to it or start one. A name that is one session's exact
 address or name (`to t48`) is a send to that session, not a project.
 
-    pan send --thread <thread> --channel <channel> --project '<project as typed>' --task '<task>' --requester <requester> --item <item.id> [--reply-in-slack]
+Propose it with `pan propose` (below), passing `--project-candidate <orchestrator address>`; pan
+asks "Send this to the <project> project?" and types nothing yet. On yes, `pan confirm` sends the
+task once, plainly, to that orchestrator and posts in the thread that it was sent. Do nothing else
+for it: the orchestrator answers in its own thread, nothing comes back here, and the thread stays
+untied, so the person's next message there is a new request.
 
-pan types the task, the thread's link and the filled-in `pan handoff` command into the
-project's orchestrator, which only picks the stream (it does not do the task unless it hands it
-to itself); the thread waits for it, and nothing that orchestrator says reaches the thread.
-`pan handoff` then types the task into the stream picked. Exit 28: no project matches exactly or the name is not in their
-message; nothing was sent: propose with `--project-candidate`. Exit 26 or 23: pan replied.
-Exit 40: pan cannot read the project map (herdrmap is unavailable; the error says why), so
-there are no projects and nothing was sent: say in one line with `pan post` that projects
-are unavailable right now and they can name a session (`to <name>`) or start a new one. Every
-session in `pan sessions --json` then has `project` null.
-A follow-up while `tie.awaiting_handoff` is true is a plain `pan send` (no `--to`): pan types it
-into that orchestrator again with the same command. Exit 22 there: the orchestrator has ended,
-pan untied the thread and said so; do nothing more. If the person names a stream there ("to
-stream-login"), pass the waiting task to it (pan types the task, any follow-ups and the thread's
-link into that stream, as a send does; add `--note '<text>'` only for words of theirs that are
-not part of the task):
-
-    pan handoff --thread <thread> --channel <channel> --to '<name as typed>' --item <item.id>
-
-or, when they also gave it a new task, `pan send --to` as usual. `pan handoff` exits 37 (the
-thread is not waiting for a handoff), 38 (no live session has that exact address or name) or 39
-(that session is in another project): ask which stream they mean with `pan post`; exit 28:
-the name is not in their message; exit 26 or 23: pan replied, and the thread keeps waiting;
-exit 40: herdrmap is unavailable, nothing was tied and the thread keeps waiting: say so in one
-line with `pan post`.
-
-**Propose** (after exit 28, or before starting a session as above): run `pan sessions --json`, compare each live session's `name`,
+**Propose** (after exit 28, for a project, or before starting a session as above): run `pan sessions --json`, compare each live session's `name`,
 `where`, `cwd`, `label`, `last_ask`, `inbox_thread_name`, `project`, `role`, `goal` and
 `branch` with what they wrote, and pick the one most likely session, or up to 3 if several fit
 about equally, most likely first, or none. A name that fits a project means that project's
@@ -173,11 +150,12 @@ sessions (same `project_root`):
 
     pan propose --thread <thread> --channel <channel> --to '<name as typed>' --task '<task>' --requester <requester> --item <item.id> [--reply-in-slack] [--candidate <address> ...]
 
-After `pan send --project` exited 28, propose projects instead: pass `--project-candidate
-<orchestrator address>` (up to 3) in place of `--candidate`, never both; it asks "Send this to the
-<project> project?", and confirming hands the task to that project as above. Exit 40: herdrmap
-is unavailable, so there are no projects and nothing was asked: say in one line with `pan
-slack-post` that projects are unavailable right now.
+For a project, pass `--project-candidate <orchestrator address>` (up to 3) in place of
+`--candidate`, never both; it asks "Send this to the <project> project?", and confirming sends the
+task plainly as above. Exit 40: herdrmap is unavailable, so there are no projects and nothing was
+asked: say in one line with `pan post` that projects are unavailable right now and they can name a
+session (`to <name>`) or start a new one. Every session in `pan sessions --json` then has
+`project` null.
 
 It asks the person in the thread and types nothing; their reply arrives as a new item. Exit 28:
 `--item` is not the requester's newest message in the thread; pan already said so.
@@ -260,8 +238,8 @@ question back, a read summary, or a failure only you can explain.
 - Never post a terminal address, a local file path, an Inbox thread name or link, or anything with
   `localhost` in the thread, even inside a transcript (pan cuts only local paths). Those go only to
   the requester, and pan sends them itself.
-- Exit 28 means propose; never retry `pan send --to` or `--project` with a guessed name, never
-  fall back to the tie, never spawn instead.
+- Exit 28 means propose; never retry `pan send --to` with a guessed name, never fall back to the
+  tie, never spawn instead.
 - Pass `--discard` only when the person's whole message was `done --discard`; "just close it" is
   plain `done`.
 - Confirm only when `answered_by_requester` is true and their reply picks a session.

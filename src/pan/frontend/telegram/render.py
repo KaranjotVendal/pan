@@ -17,7 +17,6 @@ from pan.frontend.slack_render import (
     LineEvent,
     choice_label,
     elapsed_text,
-    handoff_line,
     line_text,
     private_details_text,
     question_choices,
@@ -87,19 +86,11 @@ def _clock_time(moment: datetime) -> str:
 
 
 def status_message_text(status: StatusChanged) -> str:
-    # pan's one status message: the state and task, what a waiting session waits for, where a
-    # handed-on thread's work went, then the session, elapsed and updated time.
+    # pan's one status message: the state and task, what a waiting session waits for, then
+    # the session, elapsed and updated time.
     lines = [status_text(status.state, status.label)]
     if status.detail:
         lines.append(status_label(status.detail))
-    handed_line = handoff_line(
-        status.session_name,
-        status.project,
-        awaiting_handoff=status.awaiting_handoff,
-        escape=PLAIN_MARKUP.escape,
-    )
-    if handed_line is not None:
-        lines.append(handed_line)
     context = [status.session_name]
     if status.task_started_at is not None:
         elapsed = elapsed_text(status.updated_at - status.task_started_at)
