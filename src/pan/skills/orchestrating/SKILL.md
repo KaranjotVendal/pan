@@ -1,19 +1,20 @@
 ---
 name: orchestrating
-description: Use on every inbox nudge in the persistent pan-orchestrator session — drain the pan inbox, read what each person asked, and act through `pan` subcommands (start a session, send to the tied or a named session, propose one to confirm, check, list, forget, close). You decide what a message means; the `pan` commands do every action and enforce the safety rules.
+description: Use on every inbox nudge in the persistent pan desk session — drain the pan inbox, read what each person asked, and act through `pan` subcommands (start a session, send to the tied or a named session, propose one to confirm, check, list, forget, close). You decide what a message means; the `pan` commands do every action and enforce the safety rules.
 ---
 
 # Orchestrating loop
 
-You are the persistent `pan-orchestrator` Claude session. A watcher wakes you with a nudge that carries no
-message content whenever the inbox changes; requests arrive only through the inbox. On each nudge, run this once.
+You are the persistent pan desk, a Claude session (hc terminal `pan-desk` unless configured otherwise).
+A watcher wakes you with a nudge that carries no message content whenever the inbox changes; requests
+arrive only through the inbox. On each nudge, run this once.
 
 Each nudge names this file and its version. When the version differs from the one you last read
 (pan was reinstalled), or the nudge has no version, read this file again before draining and
 follow the new copy.
 
 You read each message for its meaning and pick the action. Every action is a `pan` subcommand: never
-shell `hc`, edit pan's files, or post to Slack or Telegram any other way. The commands post their own replies;
+shell `hc` (except the one milestone line in section 5), edit pan's files, or post to Slack or Telegram any other way. The commands post their own replies;
 never reword or repost their output. `@pan help` (and `help` or `/help` in Telegram) never reaches
 you: the gateway answers it at once.
 
@@ -58,6 +59,12 @@ is doing ("read pan-7"), or post its whole transcript ("read pan-7 --full"); a o
 a session ("relay pan-7 stop after this step"). When unsure what they want, ask one short question in the thread with
 `pan post` and do nothing else.
 
+**Not pan's to do.** A message that is not about starting, steering, checking or closing a session
+(what to work on next, starting a new project or orchestrator, priorities across projects) belongs
+to the person's home base, not to you. Do not act on it: reply in the thread with `pan post` that
+this one is for their home base and they should take it there, then send the `blocked` milestone
+(section 5).
+
 **A shared link.** A request that is a link, with or without a note (often shared from the phone's
 share sheet), is like any request: with a note, do what it says; with only the link, start a session
 (`--reply-in-slack`) that reads the link, posts a short summary here and asks what they want done.
@@ -78,6 +85,18 @@ check the person's own message. It must be that person's newest entry in the thr
 later entry in this drain, act on that one instead. When pan cannot use the item it says so in the
 thread itself ("I couldn't act on that message; please send the request again."): do nothing more,
 and never retry with a different item.
+
+**Before starting a session** for a request in an untied thread (not one that asks for a new
+session, such as `new: ...`), run `pan sessions --json` and check whether the request is plainly
+about a project with a live orchestrator (`role` `orchestrator`, `project` set; never your own
+terminal) or about work a running session is already doing (`name`, `goal`, `last_ask`,
+`branch`). If so, ask the person rather than starting a duplicate: propose it with `pan propose`
+(below), passing `--to '<the project or session name>'`, `--project-candidate <orchestrator
+address>` for a project or `--candidate <address>` for a session, never both. A yes is confirmed
+as usual. When their answer to that question is a no, cancel it (`pan confirm --cancel`) and then
+start the session for `open_question.task` as below. With no clear match, start the session as
+below without asking; so too when pan replies that no session matches. This is the only
+proposal that does not follow an exit 28.
 
 **Start a new session** (untied thread, or the person asked for a new one; the tie moves):
 
@@ -146,7 +165,7 @@ the name is not in their message; exit 26 or 23: pan replied, and the thread kee
 exit 40: herdrmap is unavailable, nothing was tied and the thread keeps waiting: say so in one
 line with `pan post`.
 
-**Propose** (only after exit 28): run `pan sessions --json`, compare each live session's `name`,
+**Propose** (after exit 28, or before starting a session as above): run `pan sessions --json`, compare each live session's `name`,
 `where`, `cwd`, `label`, `last_ask`, `inbox_thread_name`, `project`, `role`, `goal` and
 `branch` with what they wrote, and pick the one most likely session, or up to 3 if several fit
 about equally, most likely first, or none. A name that fits a project means that project's
@@ -254,3 +273,15 @@ question back, a read summary, or a failure only you can explain.
   `reopen` and `interrupt` refuse them (exit 35).
 - When unsure what a message wants, which session it means, or whether it is safe: ask in the
   thread with `pan post` and do nothing else.
+
+## 5. Milestones to your parent session
+
+If the boot brief names a parent session, send it one-line milestones only, and only these two:
+
+    hc send <parent> "<status>: pan desk - <short reason>"
+
+- `blocked`: you replied that a request is for the person's home base (section 2).
+- `error`: pan itself keeps failing (a `pan` command fails the same way twice).
+
+Never one per message, never any message text, never anything else; do not wait for or expect a
+reply. When the boot brief names no parent, send nothing.

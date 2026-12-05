@@ -3,7 +3,7 @@
 `pan` is a Slack-driven laptop coding-agent orchestrator. You `@pan` a task from Slack (or your
 phone); a thin always-on gateway authenticates you, adds a fast `:eyes:` reaction and appends the
 raw request to an on-disk inbox (it decides nothing about the work). A filesystem watcher nudges a
-persistent orchestrator Claude session, which drains the inbox, reads what you meant, and acts
+persistent orchestrator Claude session (the pan desk), which drains the inbox, reads what you meant, and acts
 through `pan` commands that hold the safety rules; it runs each new task as its own
 Claude session in an isolated git worktree and its own herdr-core (`hc`) terminal. Each Slack thread
 is tied to the session it started, so follow-ups in that thread go to the same session (a reply
@@ -82,8 +82,8 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
 {
   "slack": { "socket_mode": true },
   "orchestrator": {
-    "terminal": "pan-orchestrator",
-    "cwd": "~/dev/pan",
+    "terminal": "pan-desk",
+    "cwd": "~/.pan/desk",
     "worktree_base": "~/dev/pan-worktrees"
   },
   "users": {
@@ -97,15 +97,27 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
 }
 ```
 
-- `orchestrator.terminal` is the hc terminal name of your persistent orchestrator Claude session
-  (default `pan-orchestrator`); `orchestrator.cwd` is the folder it runs in. It reads the
-  orchestrating skill installed with pan, by absolute path, which is outside that folder, so
+- `orchestrator.terminal` is the hc terminal name of the pan desk, your persistent orchestrator
+  Claude session (default `pan-desk`; a config that sets another name, such as the old default
+  `pan-orchestrator`, keeps working); `orchestrator.cwd` is the folder it runs in: a folder of its
+  own outside any repo (for example `~/.pan/desk`), so the desk never loads a repo's developer
+  guide or that repo's Claude memory; `pan up` writes the desk's instructions there as `AGENTS.md`
+  (see `pan up` below). It reads the orchestrating skill installed with pan, by absolute path, which is outside that folder, so
   `orchestrator.command` must let it read that file without a prompt (for example through the
   session's permission mode or `--add-dir <pan install folder>`). `pan up` creates it under that name, so nothing needs pasting after
   a restart. Optional: `orchestrator.command` (default `["claude"]`) is the program it starts with,
   and `orchestrator.app_space` is a Herdr app space id (from `herdr-app ls`): when set, each worker
   appears as a tab in that space; when absent, workers stay hidden (watch any of them with
   `hc attach <terminal>`). pan never creates spaces.
+- `orchestrator.parent` (optional) is an hc terminal name or address, typically your home-base
+  session: `pan up` starts the desk under it (`hc run --parent <parent> --outlive-parent
+  --no-notify`). The desk keeps running if that session ends, hc types no notes about the desk
+  into it, and the desk sends it only one-line `blocked` or `error` milestones (`hc send <parent>
+  "<status>: pan desk - <short reason>"`), never message text. Requests that are not about a
+  session (what to work on, starting a new project, priorities across projects) are answered in
+  the thread as ones for your home base. When the parent is not live at `pan up`, the desk starts
+  with no parent and a warning is logged; a desk already running is left where it is. Without it,
+  the desk runs with no parent (`--no-parent`), as before. Workers never have a parent.
 - A config from before herdr-core (with `orchestrator.pane_id`) is rejected with a message naming
   the keys that replace it.
 - `project_map` is no longer read: pan always gets its project map from herdrmap. A config that
@@ -268,10 +280,17 @@ only.
 
     pan up
 
-`pan up` is idempotent and safe to run any time. It starts the orchestrator Claude session in its
-hc terminal if it is not running (a fresh session that drains the inbox once on boot), marks workers
+`pan up` is idempotent and safe to run any time. It starts the pan desk (the orchestrator Claude
+session) in its hc terminal, under `orchestrator.parent` when that is set and live, if it is not running (a fresh session that drains the inbox once on boot), marks workers
 whose terminals are gone as `failed`, and wakes an orchestrator that is already running so any
-backlog in the inbox is drained. herdr-core restores no agents after a Mac reboot, so run `pan up`
+backlog in the inbox is drained. Before that, on every run, it writes the desk's instructions
+(`src/pan/desk/AGENTS.md`, installed with pan) into `orchestrator.cwd` as `AGENTS.md`, creating
+the folder private (mode 0700) when missing, so an upgrade reaches the next desk started there.
+They say who the desk is and fence off what is not its job (the Plannotator Inbox, building pan,
+orchestrating projects, cross-project decisions); how to handle a message stays in the
+orchestrating skill. An `AGENTS.md` there that pan did not write (its first line is not pan's
+marker comment) is never overwritten: `pan up` leaves it, logs a warning and says the
+instructions were not written. herdr-core restores no agents after a Mac reboot, so run `pan up`
 after one, or install the LaunchAgents below (`pan service install`) to do it at login. A worker lost
 to a reboot keeps its worktree; a follow-up in its thread can reopen it there (`pan reopen`).
 
@@ -446,7 +465,7 @@ safety rules, whatever it decides. When it is unsure, it asks you in the thread.
 | `<task>` | In a new or untied thread, start a new session in a new worktree. In a tied thread, send it to the tied session. |
 | `start a new session: <task>` | Start a new session even in a tied thread; the tie moves to it, the old session keeps running. |
 | `to <name>: <task>` | Send the task to a live session, pan's own or one of your desk sessions, and tie the thread to it. It is sent at once only when `<name>` exactly matches a session's address, terminal name, or Herdr label or space, and you typed it. Otherwise pan sends nothing: it proposes the session you most likely meant ("Send this to stream-pan (work / 1, folder pan)? Reply yes.") or up to three ("Which session? Reply 1, 2 or 3:"), and sends only when you, the person who asked, answer in the thread within 30 minutes with `yes` or the number; anyone else's reply never sends. With no likely session it says how to start new work. A busy session gets "<name> is busy; try again, or @pan check" and nothing is typed. Not available to messages from X. |
-| `<project>: <task>`, `for the <project> project: <task>` | Hand the task to the project's orchestrator (a project is an orchestrator session and the streams it started), which picks the stream (it does not do the work itself unless it keeps it) and tells pan with `pan handoff`; pan then passes the task and this thread to that stream. Until then the status message says "Handed to <project>", and nothing the orchestrator says is posted here. If its turn ends without a pick, pan says once: "No stream picked yet. Name one with `@pan to <stream>`." A name that is exactly one session's address or name is a send to that session instead; a project name that is not exact is proposed first ("Send this to the atlas project? Reply yes."). Not available to messages from X. |
+| `<project>: <task>`, `for the <project> project: <task>` | Hand the task to the project's orchestrator (a project is an orchestrator session and the streams it started), which picks the stream (it does not do the work itself unless it keeps it) and tells pan with `pan handoff`; pan then passes the task and this thread to that stream. Until then the status message says "Handed to <project>", and nothing the orchestrator says is posted here. If its turn ends without a pick, pan says once: "No stream picked yet. Name one with `@pan to <stream>`." A name that is exactly one session's address or name is a send to that session instead; a project name that is not exact is proposed first ("Send this to the atlas project? Reply yes."). A new task that names no project or session but is plainly about a project with a live orchestrator, or about work a running session is already doing, is proposed the same way before the desk starts a new session: yes hands it to that project or sends it to that session; no ("Not sent.") or no likely match starts a new session as usual. Not available to messages from X. |
 | `check`, `any news?` | Post the tied session's latest answer here. |
 | `what's running`, `sessions ocr` | Show you alone up to 5 sessions, each with its state and a link to its thread: the ones you most likely mean, or all of them, waiting on you and working first. |
 | `forget` | Untie the thread; the session keeps running. |

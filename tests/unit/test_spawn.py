@@ -56,7 +56,7 @@ _SLACK_ORIGIN = RequestOrigin(conversation=Conversation.slack(_THREAD, "C1"), re
 # The exact brief a Slack request's worker starts with: the worker reads this text, so these
 # pin it byte for byte. Captured from the brief before it took the request's origin.
 _PINNED_RELAYED_FOLLOW_UPS = (
-    " Messages that arrive from pan-orchestrator are the person's follow-ups relayed from "
+    " Messages that arrive from the pan desk are the person's follow-ups relayed from "
     "Slack: answer them as usual, and never reply with `hc send`."
 )
 _PINNED_ON_DEMAND_SENTENCE = (
@@ -733,7 +733,7 @@ def test_worker_brief_for_a_telegram_request(
         "pan started you from a Telegram request. Use the Plannotator Inbox for questions, "
         'decisions and progress, in a thread named exactly "pan-a: do the thing". Send a first '
         f"short message there before you start the work. {expected_reply_sentence} "
-        "Messages that arrive from pan-orchestrator are the person's follow-ups relayed from "
+        "Messages that arrive from the pan desk are the person's follow-ups relayed from "
         "Telegram: answer them as usual, and never reply with `hc send`."
         "\n\nTask:\ndo the thing"
     )

@@ -39,17 +39,20 @@ def orchestrating_skill(path: Path = ORCHESTRATING_SKILL_PATH) -> SkillVersion:
     return SkillVersion(path=path, version=digest[:_VERSION_LENGTH])
 
 
-def orchestrator_boot_brief(skill: SkillVersion) -> str:
-    # The first task given to a freshly started orchestrator. It is stateless by design (all
+def orchestrator_boot_brief(skill: SkillVersion, parent: str | None = None) -> str:
+    # The first task given to a freshly started pan desk. It is stateless by design (all
     # state is in the inbox and the thread map), so a fresh session after a reboot is correct.
     # It drains once on boot because a send to a booting agent can be dropped, and anything
-    # that arrived while pan was down is already waiting in the inbox.
+    # that arrived while pan was down is already waiting in the inbox. `parent` is the live
+    # session the desk was started under, named so the skill's milestone rule can reach it.
+    # INV-2: fixed text plus the skill's path, version and the parent's name; no inbox content.
     version = f" (version {skill.version})" if skill.version is not None else ""
+    parent_sentence = f" Your parent session is {parent}." if parent is not None else ""
     return (
-        f"You are the persistent pan orchestrator. Read the orchestrating skill at {skill.path}"
-        f"{version} and follow it: drain the pan inbox once now, decide what each person means "
-        "and act through `pan` subcommands, then do the same each time you are woken with a "
-        "new-inbox-item message."
+        f"You are the persistent pan desk.{parent_sentence} Read the orchestrating skill at "
+        f"{skill.path}{version} and follow it: drain the pan inbox once now, decide what each "
+        "person means and act through `pan` subcommands, then do the same each time you are "
+        "woken with a new-inbox-item message."
     )
 
 

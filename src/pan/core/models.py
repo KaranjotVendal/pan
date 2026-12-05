@@ -610,9 +610,13 @@ class UserPolicy(BaseModel, frozen=True):
 
 
 class OrchestratorConfig(BaseModel, frozen=True):
-    # `terminal` is the orchestrator's hc name (an address also works). A name, because
-    # `pan up` always recreates the orchestrator under it while its address changes.
-    terminal: str = "pan-orchestrator"
+    # `terminal` is the pan desk's hc name (an address also works). A name, because
+    # `pan up` always recreates the desk under it while its address changes.
+    terminal: str = "pan-desk"
+    # Optional hc terminal (name or address) the desk runs under, the person's home base.
+    # The desk outlives it, hc types no notes about the desk into it, and the desk sends it
+    # only blocked/error milestones. Absent, or not live at `pan up`: the desk has no parent.
+    parent: str | None = None
     cwd: Path
     # The program `pan up` starts the orchestrator with; the boot brief is appended as the
     # last argument. Add permission flags here if the orchestrator should not prompt.

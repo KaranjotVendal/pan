@@ -216,7 +216,7 @@ def test_private_details_text_without_a_terminal_address() -> None:
     )
 
 
-_ORCHESTRATOR = "pan-orchestrator"
+_ORCHESTRATOR = "pan-desk"
 _THREAD_LINK = "https://example.slack.com/archives/C000TEST/p1700000000000100"
 
 

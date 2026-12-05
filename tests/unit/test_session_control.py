@@ -1012,7 +1012,7 @@ def test_from_source_text_for_telegram_names_telegram(thread_known: bool) -> Non
     assert header.startswith("From Telegram via pan. ")
     assert header.endswith(
         "Do not post to Telegram yourself: the Telegram chat gets a reply only when the person "
-        "asks for one, and pan posts it for you. Messages that arrive from pan-orchestrator are "
+        "asks for one, and pan posts it for you. Messages that arrive from the pan desk are "
         "the person's follow-ups relayed from Telegram: answer them as usual, and never reply "
         "with `hc send`."
     )

@@ -105,7 +105,19 @@ def _hc_error(kind: str, returncode: int) -> FakeCompleted:
     return FakeCompleted(returncode=returncode, stderr=stderr)
 
 
-def test_run_builds_argv_and_parses_the_new_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("parent", "expected_parent_arguments"),
+    [
+        (None, ["--no-parent"]),
+        # The desk under a parent: it outlives the parent, and hc never types notes about it
+        # into the parent.
+        ("home-base", ["--parent", "home-base", "--outlive-parent", "--no-notify"]),
+    ],
+    ids=["no-parent", "parent"],
+)
+def test_run_builds_argv_and_parses_the_new_terminal(
+    monkeypatch: pytest.MonkeyPatch, parent: str | None, expected_parent_arguments: list[str]
+) -> None:
     calls = _install_runner(monkeypatch, [_ok(RUN_OUTPUT)])
 
     terminal = ShellHcAdapter().run(
@@ -113,6 +125,7 @@ def test_run_builds_argv_and_parses_the_new_terminal(monkeypatch: pytest.MonkeyP
         cwd=Path("/wt/pan-abc"),
         argv=["claude", "do the thing"],
         labels={"pan.role": "worker", "pan.thread": "1700000000.000100"},
+        parent=parent,
     )
 
     assert calls[0] == [
@@ -120,7 +133,7 @@ def test_run_builds_argv_and_parses_the_new_terminal(monkeypatch: pytest.MonkeyP
         "run",
         "--bg",
         "--json",
-        "--no-parent",
+        *expected_parent_arguments,
         "--name",
         "pan-abc",
         "--cwd",

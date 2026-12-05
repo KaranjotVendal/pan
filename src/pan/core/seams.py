@@ -250,7 +250,19 @@ class TerminalHost(Protocol):
     # `labels` are an optional hint a host may store and filter on (hc does); a host without
     # labels ignores them. Ownership ("pan started this") never depends on labels: it comes
     # from pan's thread map (see sessions.collect_sessions).
-    def run(self, *, name: str, cwd: Path, argv: list[str], labels: dict[str, str]) -> Terminal: ...
+    #
+    # `parent` starts the terminal under that terminal (name or address): it outlives the
+    # parent, and the host never types notes about it into the parent. None (workers, always)
+    # starts it with no parent.
+    def run(
+        self,
+        *,
+        name: str,
+        cwd: Path,
+        argv: list[str],
+        labels: dict[str, str],
+        parent: str | None = None,
+    ) -> Terminal: ...
 
     # Paste text and press Enter; raises TargetBlockedError when the target is blocked.
     def send(self, terminal: str, text: str) -> None: ...
@@ -395,6 +407,13 @@ class InboxWatcher(Protocol):
     def on_inbox_changed(self) -> None: ...
 
     def start(self) -> None: ...
+
+
+class DeskInstructions(Protocol):
+    # The pan desk's own AGENTS.md (data/desk_instructions.py). `install` writes pan's copy
+    # into the desk's folder, creating it private when missing; it keeps an AGENTS.md pan did
+    # not write and never raises. True when the file was written.
+    def install(self, folder: Path) -> bool: ...
 
 
 class ServiceManager(Protocol):

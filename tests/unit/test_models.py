@@ -39,7 +39,9 @@ def _full_config_dict() -> dict:
 def test_pan_config_composition_resolves_nested_fields() -> None:
     config = PanConfig.model_validate(_full_config_dict())
 
+    # A terminal set explicitly keeps working under the old default name.
     assert config.orchestrator.terminal == "pan-orchestrator"
+    assert config.orchestrator.parent is None
     assert config.orchestrator.cwd == Path("/Users/me/dev/pan")
     assert config.users["U12345"].channels == ["C0001", "C0002"]
     assert config.paths.inbox == Path("/Users/me/.pan/inbox")
