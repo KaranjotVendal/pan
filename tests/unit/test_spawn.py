@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,13 +16,15 @@ from pan.backend.spawn import (
     inbox_thread_name,
     relayed_follow_up_sentence,
     reopen_worker,
+    session_naming,
     slack_thread_paragraph,
     spawn_worker,
     worker_brief,
-    worker_terminal_name,
+    worker_topic,
 )
 from pan.core.errors import (
     BriefUnavailableError,
+    GitWorktreeError,
     NotPanSessionError,
     PanError,
     SpawnError,
@@ -83,9 +86,9 @@ def _pinned_brief(
     thread_paragraph: str = "",
     outside_section: str = "",
 ) -> str:
-    # The pinned Slack brief for a worker named pan-backend (Inbox thread `pan-backend: <task>`
-    # unless given).
-    thread_name = inbox_thread if inbox_thread is not None else f"pan-backend: {task}"
+    # The pinned Slack brief for the session `pan backend stream` (Inbox thread
+    # `pan backend stream: <task>` unless given).
+    thread_name = inbox_thread if inbox_thread is not None else f"pan backend stream: {task}"
     return (
         "pan started you from a Slack request. Use the Plannotator Inbox for questions, "
         f'decisions and progress, in a thread named exactly "{thread_name}". Send a first '
@@ -134,7 +137,7 @@ class FakeIdGen:
 
 def _spawn(
     *,
-    base: Path,
+    root: Path,
     terminal_host: FakeTerminalHost,
     git: FakeGitWorktree,
     thread_map: FakeThreadMap | None = None,
@@ -149,8 +152,7 @@ def _spawn(
     return spawn_worker(
         origin=_SLACK_ORIGIN.model_copy(update={"from_thread_reply": from_thread_reply}),
         task=task,
-        repo=Path("/repo"),
-        base=base,
+        repo=root / "pan",
         stream=stream,
         app_space=app_space,
         git=git,
@@ -171,7 +173,7 @@ def test_spawn_worker_runs_claude_in_a_labelled_terminal_and_records_it(tmp_path
     thread_map, reporter = FakeThreadMap(), RecordingReporter()
 
     record = _spawn(
-        base=tmp_path,
+        root=tmp_path,
         terminal_host=terminal_host,
         git=git,
         thread_map=thread_map,
@@ -180,30 +182,36 @@ def test_spawn_worker_runs_claude_in_a_labelled_terminal_and_records_it(tmp_path
 
     assert terminal_host.timeline == ["worktree", "run"]
     (run,) = terminal_host.runs
-    assert run.name == "pan-backend"
-    assert run.cwd == tmp_path / "pan-backend"
-    # The brief is one argv element after `claude`: never parsed as shell text. It opens
+    # The session follows the naming convention: hc name `<project>-<topic>-stream`, Claude's
+    # `-n` label `<project> <topic> stream`, worktree `<repo>-worktrees/<topic>` beside the repo.
+    assert run.name == "pan-backend-stream"
+    assert run.cwd == tmp_path / "pan-worktrees" / "backend"
+    # The brief is one argv element after the name: never parsed as shell text. It opens
     # with the fixed Inbox preamble naming the session's Inbox thread.
     assert run.argv == [
         "claude",
+        "-n",
+        "pan backend stream",
         _pinned_brief("do the thing", _PINNED_ON_DEMAND_SENTENCE),
     ]
-    assert run.argv[1].endswith("\n\nTask:\ndo the thing")
-    assert 'in a thread named exactly "pan-backend: do the thing"' in run.argv[1]
-    assert "Do not post to Slack yourself" in run.argv[1]
+    assert run.argv[-1].endswith("\n\nTask:\ndo the thing")
+    assert 'in a thread named exactly "pan backend stream: do the thing"' in run.argv[-1]
+    assert "Do not post to Slack yourself" in run.argv[-1]
     assert run.labels == {"pan.role": "worker", "pan.thread": _THREAD, "pan.channel": "C1"}
     assert record.status is WorkerStatus.SPAWNING
-    assert record.terminal_name == "pan-backend"
+    assert record.terminal_name == "pan-backend-stream"
+    assert record.session_name == "pan backend stream"
+    assert record.branch == "backend"
     assert record.terminal_address == "t101"
     assert record.conversation == Conversation.slack(_THREAD, "C1")
-    assert record.worktree_path == tmp_path / "pan-backend"
-    assert record.repo_path == Path("/repo")
+    assert record.worktree_path == tmp_path / "pan-worktrees" / "backend"
+    assert record.repo_path == tmp_path / "pan"
     assert record.created_at == _FIXED_NOW
     assert record.tied is True
     assert record.started_by_pan is True
     assert record.requester == "U0TEST"
     assert record.reply_mode is ReplyMode.ON_DEMAND
-    assert record.inbox_thread_name == "pan-backend: do the thing"
+    assert record.inbox_thread_name == "pan backend stream: do the thing"
     assert record.inbox_thread_id is None
     assert record.status_label == "do the thing"
     assert record.task_started_at == _FIXED_NOW
@@ -217,7 +225,7 @@ def test_spawn_worker_runs_claude_in_a_labelled_terminal_and_records_it(tmp_path
             Conversation.slack(_THREAD, "C1"),
             StatusChanged(
                 state=StatusState.WORKING,
-                session_name="pan-backend",
+                session_name="pan backend stream",
                 label="do the thing",
                 task_started_at=_FIXED_NOW,
                 updated_at=_FIXED_NOW,
@@ -227,9 +235,9 @@ def test_spawn_worker_runs_claude_in_a_labelled_terminal_and_records_it(tmp_path
             Conversation.slack(_THREAD, "C1"),
             PrivateDetails(
                 requester="U0TEST",
-                session_name="pan-backend",
+                session_name="pan backend stream",
                 terminal_address="t101",
-                inbox_thread_name="pan-backend: do the thing",
+                inbox_thread_name="pan backend stream: do the thing",
                 inbox_thread_known=True,
             ),
         ),
@@ -262,7 +270,7 @@ def test_spawn_sets_the_reply_mode_from_the_request(
     reporter = RecordingReporter()
 
     record = _spawn(
-        base=tmp_path,
+        root=tmp_path,
         terminal_host=terminal_host,
         git=_fake_git(terminal_host.timeline),
         reporter=reporter,
@@ -278,7 +286,7 @@ def test_spawn_sets_the_reply_mode_from_the_request(
     expected_sentence = (
         _PINNED_SLACK_SENTENCE if expected_mode is ReplyMode.SLACK else _PINNED_ON_DEMAND_SENTENCE
     )
-    assert run.argv[1] == _pinned_brief(task, expected_sentence)
+    assert run.argv[-1] == _pinned_brief(task, expected_sentence)
 
 
 @pytest.mark.parametrize(
@@ -299,7 +307,7 @@ def test_spawn_worker_labels_into_the_app_space_only_when_configured(tmp_path: P
     terminal_host = FakeTerminalHost()
 
     _spawn(
-        base=tmp_path,
+        root=tmp_path,
         terminal_host=terminal_host,
         git=_fake_git(terminal_host.timeline),
         app_space="sp42",
@@ -309,28 +317,86 @@ def test_spawn_worker_labels_into_the_app_space_only_when_configured(tmp_path: P
 
 
 @pytest.mark.parametrize(
-    "stream, expected_name",
+    "stream, expected_topic",
     [
-        ("backend", "pan-backend"),
-        ("Fix Login.Bug", "pan-fix-login-bug"),
-        ("--weird--", "pan-weird"),
-        ("a" * 40, "pan-" + "a" * 28),
-        ("...", "pan-abcd1234"),
-        (None, "pan-abcd1234"),
+        ("backend", "backend"),
+        ("Fix Login.Bug", "fix-login-bug"),
+        ("--weird--", "weird"),
+        ("...", "abcd1234"),
+        (None, "abcd1234"),
     ],
 )
-def test_worker_terminal_name_follows_hc_name_rules(stream: str | None, expected_name: str) -> None:
-    name = worker_terminal_name(stream, FakeIdGen())
+def test_worker_topic_follows_hc_name_rules(stream: str | None, expected_topic: str) -> None:
+    assert worker_topic(stream, FakeIdGen()) == expected_topic
 
-    assert name == expected_name
-    assert len(name) <= 32
+
+@pytest.mark.parametrize(
+    "repo_name, topic, attempt, expected_session, expected_terminal, expected_branch",
+    [
+        ("pan", "date-today", 1, "pan date-today stream", "pan-date-today-stream", "date-today"),
+        ("jot-cli", "login", 3, "jot-cli login-3 stream", "jot-cli-login-3-stream", "login-3"),
+        ("Jot CLI", "login", 1, "jot-cli login stream", "jot-cli-login-stream", "login"),
+        ("pan", "a" * 40, 1, f"pan {'a' * 21} stream", f"pan-{'a' * 21}-stream", "a" * 21),
+        (
+            "pan",
+            "a" * 40,
+            12,
+            f"pan {'a' * 18}-12 stream",
+            f"pan-{'a' * 18}-12-stream",
+            "a" * 18 + "-12",
+        ),
+        (
+            "a-very-long-repository-name",
+            "login",
+            1,
+            "a-very-long-repository-name login stream",
+            "a-very-long-repo-login-stream",
+            "login",
+        ),
+        (
+            "a-very-long-repository-name",
+            "date-today-report",
+            1,
+            "a-very-long-repository-name date-tod stream",
+            "a-very-long-repo-date-tod-stream",
+            "date-tod",
+        ),
+    ],
+    ids=[
+        "plain",
+        "collision-suffix",
+        "folder-name-normalized",
+        "long-topic-cut",
+        "long-topic-keeps-suffix",
+        "long-project-cut-in-hc-name-only",
+        "long-project-and-topic",
+    ],
+)
+def test_session_naming_follows_the_naming_convention_within_hc_limits(
+    tmp_path: Path,
+    repo_name: str,
+    topic: str,
+    attempt: int,
+    expected_session: str,
+    expected_terminal: str,
+    expected_branch: str,
+) -> None:
+    repo = tmp_path / repo_name
+
+    naming = session_naming(repo, topic, attempt)
+
+    assert naming.session_name == expected_session
+    assert naming.terminal_name == expected_terminal
+    assert len(naming.terminal_name) <= 32
+    assert naming.branch == expected_branch
+    assert naming.worktree_path == tmp_path / f"{repo_name}-worktrees" / expected_branch
 
 
 def test_spawn_writes_worker_claude_settings_with_hook_commands(tmp_path: Path) -> None:
     terminal_host = FakeTerminalHost()
 
     record = _spawn(
-        base=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
+        root=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
     )
 
     settings = json.loads((record.worktree_path / ".claude" / "settings.json").read_text())
@@ -375,7 +441,7 @@ def test_worker_inbox_link_matcher_matches_the_inbox_tool_and_the_repl_tool(
     # and a whole-name match agree.
     terminal_host = FakeTerminalHost()
     record = _spawn(
-        base=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
+        root=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
     )
     settings = json.loads((record.worktree_path / ".claude" / "settings.json").read_text())
     matcher = settings["hooks"]["PostToolUse"][0]["matcher"]
@@ -383,39 +449,100 @@ def test_worker_inbox_link_matcher_matches_the_inbox_tool_and_the_repl_tool(
     assert (re.search(matcher, tool_name) is not None) is expected_match
 
 
-def test_a_live_terminal_holding_the_name_fails_before_any_worktree(tmp_path: Path) -> None:
+# Takes a topic in one of the three places a session name must be free.
+_TakeTopic = Callable[[Path, FakeTerminalHost, FakeGitWorktree, str], None]
+
+
+def _take_live_terminal(
+    root: Path, terminal_host: FakeTerminalHost, git: FakeGitWorktree, topic: str
+) -> None:
+    terminal_host.add(make_terminal("t5", name=f"pan-{topic}-stream"))
+
+
+def _take_branch(
+    root: Path, terminal_host: FakeTerminalHost, git: FakeGitWorktree, topic: str
+) -> None:
+    git.existing_branches.add(topic)
+
+
+def _take_folder(
+    root: Path, terminal_host: FakeTerminalHost, git: FakeGitWorktree, topic: str
+) -> None:
+    (root / "pan-worktrees" / topic).mkdir(parents=True)
+
+
+@pytest.mark.parametrize(
+    "take_first, take_second",
+    [
+        (_take_live_terminal, None),
+        (_take_branch, None),
+        (_take_folder, None),
+        (_take_live_terminal, _take_branch),
+        (_take_folder, _take_live_terminal),
+    ],
+    ids=["live-terminal", "branch", "folder", "terminal-then-branch", "folder-then-terminal"],
+)
+def test_a_taken_topic_gets_the_first_free_number_everywhere(
+    tmp_path: Path, take_first: _TakeTopic, take_second: _TakeTopic | None
+) -> None:
+    # A topic held by a live terminal, a branch or a worktree folder gets `-2` (or the next
+    # free number) in its hc name, branch and folder alike, instead of failing.
     terminal_host = FakeTerminalHost()
-    terminal_host.add(make_terminal("t5", name="pan-backend"))
+    git = _fake_git(terminal_host.timeline)
+    take_first(tmp_path, terminal_host, git, "backend")
+    expected_topic = "backend-2"
+    if take_second is not None:
+        take_second(tmp_path, terminal_host, git, "backend-2")
+        expected_topic = "backend-3"
+
+    record = _spawn(root=tmp_path, terminal_host=terminal_host, git=git)
+
+    (run,) = terminal_host.runs
+    assert run.name == f"pan-{expected_topic}-stream"
+    assert run.argv[1:3] == ["-n", f"pan {expected_topic} stream"]
+    assert record.terminal_name == f"pan-{expected_topic}-stream"
+    assert record.session_name == f"pan {expected_topic} stream"
+    assert record.branch == expected_topic
+    assert record.worktree_path == tmp_path / "pan-worktrees" / expected_topic
+    assert record.inbox_thread_name == f"pan {expected_topic} stream: do the thing"
+
+
+def test_a_finished_terminal_with_the_name_does_not_block_spawn(tmp_path: Path) -> None:
+    terminal_host = FakeTerminalHost()
+    terminal_host.add(make_terminal("t5", name="pan-backend-stream", state=TerminalState.FINISHED))
+
+    record = _spawn(
+        root=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
+    )
+
+    assert record.status is WorkerStatus.SPAWNING
+    assert record.terminal_name == "pan-backend-stream"
+
+
+def test_an_unreadable_repo_while_naming_fails_before_any_worktree(tmp_path: Path) -> None:
+    terminal_host = FakeTerminalHost()
+    git = FakeGitWorktree(
+        timeline=terminal_host.timeline,
+        errors={"branch_exists": GitWorktreeError("not a git repository")},
+    )
     thread_map, reporter = FakeThreadMap(), RecordingReporter()
 
-    with pytest.raises(SpawnError, match="stream name in use"):
+    with pytest.raises(SpawnError):
         _spawn(
-            base=tmp_path,
+            root=tmp_path,
             terminal_host=terminal_host,
-            git=_fake_git(terminal_host.timeline),
+            git=git,
             thread_map=thread_map,
             reporter=reporter,
         )
 
     assert terminal_host.timeline == []
-    assert thread_map.records[_THREAD].status is WorkerStatus.FAILED
-    # No session started, so the thread is left untied.
-    assert thread_map.records[_THREAD].tied is False
-    assert thread_map.ties == []
+    failed = thread_map.records[_THREAD]
+    assert failed.status is WorkerStatus.FAILED
+    assert failed.tied is False
     assert reporter.events() == [
-        StartFailed(action=StartAction.SPAWN, session_name="pan-backend", name_in_use=True)
+        StartFailed(action=StartAction.SPAWN, session_name="pan backend stream")
     ]
-
-
-def test_a_finished_terminal_with_the_name_does_not_block_spawn(tmp_path: Path) -> None:
-    terminal_host = FakeTerminalHost()
-    terminal_host.add(make_terminal("t5", name="pan-backend", state=TerminalState.FINISHED))
-
-    record = _spawn(
-        base=tmp_path, terminal_host=terminal_host, git=_fake_git(terminal_host.timeline)
-    )
-
-    assert record.status is WorkerStatus.SPAWNING
 
 
 @pytest.mark.parametrize(
@@ -430,7 +557,7 @@ def test_terminal_host_failure_wraps_as_spawn_error_and_marks_failed(
 
     with pytest.raises(SpawnError):
         _spawn(
-            base=tmp_path,
+            root=tmp_path,
             terminal_host=terminal_host,
             git=_fake_git(terminal_host.timeline),
             thread_map=thread_map,
@@ -446,7 +573,9 @@ def test_terminal_host_failure_wraps_as_spawn_error_and_marks_failed(
         (
             Conversation.slack(_THREAD, "C1"),
             StartFailed(
-                action=StartAction.SPAWN, session_name="pan-backend", name_in_use=name_in_use
+                action=StartAction.SPAWN,
+                session_name="pan backend stream",
+                name_in_use=name_in_use,
             ),
         )
     ]
@@ -458,14 +587,14 @@ def test_git_failure_wraps_as_spawn_error_and_never_runs(tmp_path: Path) -> None
 
     with pytest.raises(SpawnError):
         _spawn(
-            base=tmp_path,
+            root=tmp_path,
             terminal_host=terminal_host,
             git=_fake_git(terminal_host.timeline, fail=True),
             thread_map=thread_map,
         )
 
     assert thread_map.records[_THREAD].status is WorkerStatus.FAILED
-    assert thread_map.records[_THREAD].repo_path == Path("/repo")
+    assert thread_map.records[_THREAD].repo_path == tmp_path / "pan"
     assert terminal_host.timeline == ["worktree"]
 
 
@@ -535,6 +664,29 @@ def test_reopen_continues_the_conversation_in_the_same_worktree(
     assert reporter.states() == [StatusState.WORKING]
     assert [status.label for status in reporter.of_type(StatusChanged)] == ["also update the docs"]
     assert len(reporter.events()) == 1
+
+
+def test_reopen_keeps_the_session_name_and_continues_without_renaming(tmp_path: Path) -> None:
+    # A session named by the convention reopens under the same hc name; `--continue` keeps
+    # the Claude label it started with, so no `-n` is passed. The status shows its name.
+    terminal_host, thread_map, reporter = FakeTerminalHost(), FakeThreadMap(), RecordingReporter()
+    record = _finished_record(tmp_path).model_copy(
+        update={
+            "terminal_name": "pan-backend-stream",
+            "session_name": "pan backend stream",
+            "branch": "backend",
+        }
+    )
+
+    reopened = _reopen(record, terminal_host, thread_map, reporter)
+
+    (run,) = terminal_host.runs
+    assert run.name == "pan-backend-stream"
+    assert run.argv == ["claude", "--continue", "also update the docs"]
+    assert reopened.session_name == "pan backend stream"
+    assert [status.session_name for status in reporter.of_type(StatusChanged)] == [
+        "pan backend stream"
+    ]
 
 
 def test_reopen_edits_the_status_message_the_thread_already_has(tmp_path: Path) -> None:
@@ -636,14 +788,14 @@ def test_spawn_brief_names_the_slack_thread_only_for_a_thread_reply(
     terminal_host = FakeTerminalHost()
 
     _spawn(
-        base=tmp_path,
+        root=tmp_path,
         terminal_host=terminal_host,
         git=_fake_git(terminal_host.timeline),
         from_thread_reply=from_thread_reply,
     )
 
     (run,) = terminal_host.runs
-    preamble, task = run.argv[1].split("\n\nTask:\n")
+    preamble, task = run.argv[-1].split("\n\nTask:\n")
     assert task == "do the thing"
     assert ("channel C1" in preamble) is expects_thread_paragraph
     assert (f"thread ts {_THREAD}" in preamble) is expects_thread_paragraph
@@ -690,7 +842,7 @@ def test_spawn_brief_for_a_slack_request_is_unchanged(
     terminal_host = FakeTerminalHost()
 
     _spawn(
-        base=tmp_path,
+        root=tmp_path,
         terminal_host=terminal_host,
         git=_fake_git(terminal_host.timeline),
         reply_in_slack=reply_in_slack,
@@ -698,7 +850,7 @@ def test_spawn_brief_for_a_slack_request_is_unchanged(
     )
 
     (run,) = terminal_host.runs
-    assert run.argv[1] == expected_brief
+    assert run.argv[-1] == expected_brief
 
 
 _TELEGRAM_ORIGIN = RequestOrigin(conversation=Conversation.telegram("100", 4242), requester="1234")
@@ -763,7 +915,9 @@ def test_worker_brief_puts_outside_context_before_the_task(
 ) -> None:
     origin = _SLACK_ORIGIN.model_copy(update={"outside_context": outside_context})
 
-    brief = worker_brief(origin, "pan-backend: do the thing", "do the thing", ReplyMode.ON_DEMAND)
+    brief = worker_brief(
+        origin, "pan backend stream: do the thing", "do the thing", ReplyMode.ON_DEMAND
+    )
 
     assert brief == expected_brief
 
@@ -843,8 +997,7 @@ def test_spawn_for_a_source_without_a_brief_refuses_before_creating_anything(
         spawn_worker(
             origin=x_origin,
             task="do the thing",
-            repo=Path("/repo"),
-            base=tmp_path,
+            repo=tmp_path / "pan",
             stream="backend",
             app_space=None,
             git=git,

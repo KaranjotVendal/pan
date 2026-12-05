@@ -13,6 +13,7 @@ from telegram_fakes import MemoryAttachmentStore, MemoryReplyIndex
 from terminal_host_fakes import FakeTerminalHost
 
 from pan.backend.session_control import done_thread
+from pan.backend.spawn import worktrees_folder
 from pan.core.errors import GitWorktreeError, PanError, SpawnError, UnsavedWorkError
 from pan.core.events import Event, SessionClosed, StatusChanged, WorkKept
 from pan.core.models import BranchStatus, Conversation, StatusState, ThreadRecord, WorkerStatus
@@ -348,6 +349,20 @@ def test_branch_status_of_a_missing_branch(main_repo: Path) -> None:
     assert ShellGitWorktreeAdapter().branch_status(main_repo, _BRANCH) is None
 
 
+@pytest.mark.parametrize(
+    "existing_branch, expected",
+    [(_BRANCH, True), (f"{_BRANCH}/nested", False), (None, False)],
+    ids=["exists", "only-a-ref-below-it", "missing"],
+)
+def test_branch_exists_matches_the_branch_exactly(
+    main_repo: Path, existing_branch: str | None, expected: bool
+) -> None:
+    if existing_branch is not None:
+        _git(main_repo, "branch", existing_branch)
+
+    assert ShellGitWorktreeAdapter().branch_exists(main_repo, _BRANCH) is expected
+
+
 def test_prune_worktrees_drops_a_deleted_folder(worktree: Path, main_repo: Path) -> None:
     shutil.rmtree(worktree)
     adapter = ShellGitWorktreeAdapter()
@@ -507,3 +522,55 @@ def test_done_thread_with_real_git(
     assert worktree.exists() is not expect_closed
     branch_listing = _git(main_repo, "branch", "--list", _BRANCH)
     assert (branch_listing == "") is expect_closed
+
+
+def test_done_thread_removes_a_session_from_the_repos_worktrees_folder(
+    main_repo: Path, tmp_path: Path
+) -> None:
+    # A session named by the convention: worktree `<repo>-worktrees/<topic>` beside the repo,
+    # branch `<topic>`. `done` removes both with no legacy worktree_base configured.
+    adapter = ShellGitWorktreeAdapter()
+    worktree = adapter.create_worktree(main_repo, "login", worktrees_folder(main_repo))
+    assert worktree == tmp_path / "repo-worktrees" / "login"
+    clock = _FixedClock()
+    conversation = Conversation.slack("1700000000.000100", "C0TEST")
+    thread_map = FileThreadMap(tmp_path / "threads.json", clock)
+    thread_map.tie(
+        ThreadRecord(
+            conversation=conversation,
+            terminal_name="repo-login-stream",
+            session_name="repo login stream",
+            branch="login",
+            worktree_path=worktree,
+            repo_path=main_repo,
+            status=WorkerStatus.IDLE,
+            created_at=clock.now(),
+            updated_at=clock.now(),
+        )
+    )
+    reporter = RecordingReporter()
+
+    done_thread(
+        conversation=conversation,
+        attachments=MemoryAttachmentStore(),
+        reply_index=MemoryReplyIndex(),
+        discard=False,
+        worktree_base=None,
+        fallback_repo=tmp_path / "orchestrator",
+        thread_map=thread_map,
+        terminal_host=FakeTerminalHost(),
+        git=adapter,
+        reporter=reporter,
+        clock=clock,
+    )
+
+    assert [event for event in reporter.events() if not isinstance(event, StatusChanged)] == [
+        SessionClosed(
+            session_name="repo login stream",
+            worktree_removed=True,
+            branch_deleted=True,
+            repo_known=True,
+        )
+    ]
+    assert not worktree.exists()
+    assert _git(main_repo, "branch", "--list", "login") == ""

@@ -97,6 +97,12 @@ class ShellGitWorktreeAdapter:
             commits_not_in_base=self._count_commits(repo, branch_ref, base_refs),
         )
 
+    def branch_exists(self, repo: Path, branch: str) -> bool:
+        # Read-only. The pattern also matches refs below it, so match exactly.
+        branch_ref = f"{_LOCAL_BRANCH_PREFIX}{branch}"
+        listing = self._run(["-C", str(repo), "for-each-ref", "--format=%(refname)", branch_ref])
+        return branch_ref in listing.splitlines()
+
     def remove_worktree(self, path: Path, *, force: bool) -> None:
         # Without force, git refuses a worktree holding uncommitted or untracked files
         # (ignored files never block it). The path is absolute, so running from inside the

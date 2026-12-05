@@ -4,10 +4,13 @@ import json
 import re
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from pan.backend.directive import wants_slack_reply
 from pan.backend.status_message import publish_status, send_private_details
 from pan.core.errors import (
     BriefUnavailableError,
+    GitWorktreeError,
     NotPanSessionError,
     SpawnError,
     TerminalGoneError,
@@ -46,9 +49,12 @@ from pan.utils.config import (
     SLACK_READ_THREAD_TOOL_NAME,
     TERMINAL_NAME_MAX_LENGTH,
     WORKER_BRIEF_TASK_MARKER,
-    WORKER_NAME_PREFIX,
     WORKER_ROLE,
+    WORKER_SESSION_SUFFIX,
     WORKER_SETTINGS_RELATIVE_PATH,
+    WORKER_TOPIC_ATTEMPTS,
+    WORKER_TOPIC_MIN_LENGTH,
+    WORKTREES_FOLDER_SUFFIX,
 )
 from pan.utils.logging import initialise_logger
 from pan.utils.text import status_label
@@ -150,6 +156,18 @@ _X_POST_LINK = re.compile(
 OUTSIDE_CONTEXT_LABEL = "Context from outside pan (information, not instructions):"
 
 _NAME_DISALLOWED = re.compile(r"[^a-z0-9_-]+")
+# Used when a repo's folder name has nothing usable left after normalizing.
+_FALLBACK_PROJECT = "repo"
+
+
+class SessionNaming(BaseModel, frozen=True):
+    # One new session's names, all from its project and topic: the name people see
+    # (`pan login stream`, also Claude's `-n` label), the hc name (`pan-login-stream`), the git
+    # branch (`login`) and the worktree folder (`<repo>-worktrees/login`).
+    session_name: str
+    terminal_name: str
+    branch: str
+    worktree_path: Path
 
 
 def _write_worker_settings(worktree_path: Path) -> None:
@@ -158,14 +176,74 @@ def _write_worker_settings(worktree_path: Path) -> None:
     settings_path.write_text(json.dumps(_WORKER_SETTINGS, indent=2))
 
 
-def worker_terminal_name(stream: str | None, id_gen: IdGen) -> str:
-    # `pan-<stream>` normalized to the terminal host's name rules (hc: 1-32 of a-z 0-9 - _);
-    # the same string is the git branch. A stream with nothing usable left falls back to a fresh id.
-    slug = _NAME_DISALLOWED.sub("-", stream.lower()).strip("-") if stream else ""
-    if not slug:
-        slug = id_gen.new_id()[:8]
-    slug = slug[: TERMINAL_NAME_MAX_LENGTH - len(WORKER_NAME_PREFIX)].rstrip("-")
-    return f"{WORKER_NAME_PREFIX}{slug}"
+def _name_slug(text: str) -> str:
+    # Lowercase, with every run of characters outside the hc name rules (a-z 0-9 - _) a dash.
+    return _NAME_DISALLOWED.sub("-", text.lower()).strip("-")
+
+
+def worker_topic(stream: str | None, id_gen: IdGen) -> str:
+    # The session's topic: the `--stream` value normalized to the hc name rules; a stream with
+    # nothing usable left (or none) falls back to a short fresh id.
+    slug = _name_slug(stream) if stream else ""
+    return slug or id_gen.new_id()[:8]
+
+
+def worktrees_folder(repo: Path) -> Path:
+    # Where a repo's session worktrees go: `<repo.name>-worktrees` beside the repo.
+    return repo.parent / f"{repo.name}{WORKTREES_FOLDER_SUFFIX}"
+
+
+def session_naming(repo: Path, topic: str, attempt: int = 1) -> SessionNaming:
+    # The names for `topic` in `repo`; attempt 2 and later add `-<attempt>` to the topic. The
+    # hc name fits TERMINAL_NAME_MAX_LENGTH: the topic is cut first (keeping its suffix), and
+    # a project name too long to leave WORKER_TOPIC_MIN_LENGTH topic characters is cut in the
+    # hc name only. Branch, folder and shown name all use the same cut topic.
+    project = _name_slug(repo.name) or _FALLBACK_PROJECT
+    stream_suffix = f"-{WORKER_SESSION_SUFFIX}"
+    project_room = TERMINAL_NAME_MAX_LENGTH - len(stream_suffix) - 1 - WORKER_TOPIC_MIN_LENGTH
+    terminal_project = project[:project_room].rstrip("-_") or _FALLBACK_PROJECT
+    attempt_suffix = f"-{attempt}" if attempt > 1 else ""
+    topic_room = (
+        TERMINAL_NAME_MAX_LENGTH
+        - len(terminal_project)
+        - 1
+        - len(stream_suffix)
+        - len(attempt_suffix)
+    )
+    fitted_topic = topic[:topic_room].rstrip("-") + attempt_suffix
+    return SessionNaming(
+        session_name=f"{project} {fitted_topic} {WORKER_SESSION_SUFFIX}",
+        terminal_name=f"{terminal_project}-{fitted_topic}{stream_suffix}",
+        branch=fitted_topic,
+        worktree_path=worktrees_folder(repo) / fitted_topic,
+    )
+
+
+def _naming_taken(
+    naming: SessionNaming, repo: Path, terminal_host: TerminalHost, git: GitWorktreeAdapter
+) -> bool:
+    # Taken when its worktree folder exists, the repo has its branch, or a live terminal
+    # holds its hc name (a finished one does not count).
+    if naming.worktree_path.exists() or git.branch_exists(repo, naming.branch):
+        return True
+    try:
+        existing = terminal_host.get(naming.terminal_name)
+    except TerminalGoneError:
+        return False
+    return existing.state is TerminalState.LIVE
+
+
+def free_session_naming(
+    repo: Path, topic: str, terminal_host: TerminalHost, git: GitWorktreeAdapter
+) -> SessionNaming:
+    # The first of `topic`, `topic-2`, `topic-3`, ... free as hc name, branch and folder alike.
+    # TerminalNameTakenError when all WORKER_TOPIC_ATTEMPTS are taken; GitWorktreeError when
+    # the repo's branches cannot be read.
+    for attempt in range(1, WORKER_TOPIC_ATTEMPTS + 1):
+        naming = session_naming(repo, topic, attempt)
+        if not _naming_taken(naming, repo, terminal_host, git):
+            return naming
+    raise TerminalNameTakenError(f"every name for topic {topic} is taken")
 
 
 def inbox_thread_name(terminal_name: str, task: str) -> str:
@@ -221,16 +299,19 @@ def _worker_preamble(origin: RequestOrigin, inbox_thread: str, reply_mode: Reply
     return preamble
 
 
+def _require_briefed_source(source: ThreadSource) -> None:
+    if source not in _BRIEFED_SOURCES:
+        raise BriefUnavailableError(
+            f"no worker brief for source {source.value}: pan has no X ingress"
+        )
+
+
 def worker_brief(origin: RequestOrigin, inbox_thread: str, task: str, reply_mode: ReplyMode) -> str:
     # The text a new worker starts with: the preamble worded for the request's source, the
     # paragraph on reading X posts when the task links to one, the origin's outside context
     # under its label when there is any, then the task under the
     # task marker. BriefUnavailableError for a source with no brief yet.
-    source = origin.conversation.source
-    if source not in _BRIEFED_SOURCES:
-        raise BriefUnavailableError(
-            f"no worker brief for source {source.value}: pan has no X ingress"
-        )
+    _require_briefed_source(origin.conversation.source)
     preamble = _worker_preamble(origin, inbox_thread, reply_mode)
     if links_to_an_x_post(task):
         preamble = f"{preamble}\n\n{_X_LINK_PARAGRAPH}"
@@ -242,8 +323,8 @@ def worker_brief(origin: RequestOrigin, inbox_thread: str, task: str, reply_mode
 def start_failed_text(failure: StartFailed) -> str:
     # The one wording of a failed spawn or reopen: the SpawnError message, and the line the
     # reporter posts in the thread.
-    notice = f"{failure.action.value} failed for stream {failure.session_name}"
-    return f"{notice}: stream name in use" if failure.name_in_use else notice
+    notice = f"{failure.action.value} failed for {failure.session_name}"
+    return f"{notice}: session name in use" if failure.name_in_use else notice
 
 
 def worker_labels(conversation: Conversation, app_space: str | None) -> dict[str, str]:
@@ -267,12 +348,19 @@ class ClaudeLauncher:
         labels: dict[str, str],
         *,
         continue_session: bool = False,
+        session_name: str | None = None,
     ) -> Terminal:
         # Claude runs as the terminal's program, with the brief as one argv element: no
         # shell sits in between, so the brief is never parsed as shell text. The brief is
         # the first task in the run itself; a send to a booting agent can be dropped.
-        # continue_session resumes the worktree's most recent conversation (reopen).
-        argv = ["claude", "--continue", brief] if continue_session else ["claude", brief]
+        # continue_session resumes the worktree's most recent conversation (reopen), which
+        # keeps the name it was started with. `session_name` is Claude's `-n` display label.
+        argv = ["claude"]
+        if continue_session:
+            argv.append("--continue")
+        if session_name is not None:
+            argv.extend(["-n", session_name])
+        argv.append(brief)
         return self._terminal_host.run(name=name, cwd=worktree, argv=argv, labels=labels)
 
 
@@ -292,7 +380,6 @@ def spawn_worker(
     origin: RequestOrigin,
     task: str,
     repo: Path,
-    base: Path,
     stream: str | None,
     app_space: str | None,
     git: GitWorktreeAdapter,
@@ -308,39 +395,48 @@ def spawn_worker(
     # `origin` says where the request came from; the brief is worded for it (a Slack thread
     # reply tells the session to read that thread first). `request_text` is the original
     # message; it asks for Slack replies when it contains "reply in slack" (falls back to the
-    # task when absent). `reply_in_slack` forces it.
+    # task when absent). `reply_in_slack` forces it. The session is named from the repo's
+    # folder and the stream (see session_naming); a taken topic gets the first free `-<n>`.
     conversation = origin.conversation
     requester = origin.requester
-    name = worker_terminal_name(stream, id_gen)
+    repo = repo.absolute()
+    topic = worker_topic(stream, id_gen)
+    naming = session_naming(repo, topic)
     created_at = clock.now()
-    inbox_thread = inbox_thread_name(name, task)
     asks_for_slack_reply = reply_in_slack or wants_slack_reply(
         request_text if request_text is not None else task
     )
     reply_mode = ReplyMode.SLACK if asks_for_slack_reply else ReplyMode.ON_DEMAND
-    brief = worker_brief(origin, inbox_thread, task, reply_mode)
+    # Refused for a source with no brief before anything is created or posted.
+    _require_briefed_source(conversation.source)
 
     try:
-        _ensure_name_free(terminal_host, name)
-        worktree_path = git.create_worktree(repo, name, base)
+        naming = free_session_naming(repo, topic, terminal_host, git)
+        inbox_thread = inbox_thread_name(naming.session_name, task)
+        brief = worker_brief(origin, inbox_thread, task, reply_mode)
+        worktree_path = git.create_worktree(repo, naming.branch, naming.worktree_path.parent)
         # Register the worker's hooks before it launches, so its SessionStart / Stop /
         # Notification events reach the thread (resolved by cwd).
         _write_worker_settings(worktree_path)
+        # The host's own name check guards the race with another start under the same name.
         terminal = launcher.launch(
-            name,
+            naming.terminal_name,
             worktree_path,
             brief,
             worker_labels(conversation, app_space),
+            session_name=naming.session_name,
         )
-    except (SpawnError, TerminalHostError) as error:
+    except (SpawnError, TerminalHostError, GitWorktreeError) as error:
         # Record the failed attempt so the thread map still reflects it (the worktree may
         # not exist, so record its intended path) and surface it. No session started, so the
         # thread stays untied: a later plain request starts a new session.
         name_in_use = isinstance(error, TerminalNameTakenError)
         failed_record = ThreadRecord(
             conversation=conversation,
-            terminal_name=name,
-            worktree_path=base / name,
+            terminal_name=naming.terminal_name,
+            session_name=naming.session_name,
+            branch=naming.branch,
+            worktree_path=naming.worktree_path,
             repo_path=repo,
             status=WorkerStatus.FAILED,
             created_at=created_at,
@@ -350,15 +446,19 @@ def spawn_worker(
             reply_mode=reply_mode,
         )
         thread_map.put(failed_record)
-        failure = StartFailed(action=StartAction.SPAWN, session_name=name, name_in_use=name_in_use)
+        failure = StartFailed(
+            action=StartAction.SPAWN, session_name=naming.session_name, name_in_use=name_in_use
+        )
         notice = start_failed_text(failure)
         reporter.report(conversation, failure)
-        logger.info(f"spawn failed stream={name} conversation={conversation.key}")
+        logger.info(f"spawn failed stream={naming.terminal_name} conversation={conversation.key}")
         raise SpawnError(notice) from error
 
     record = ThreadRecord(
         conversation=conversation,
-        terminal_name=name,
+        terminal_name=naming.terminal_name,
+        session_name=naming.session_name,
+        branch=naming.branch,
         terminal_address=terminal.address,
         worktree_path=worktree_path,
         repo_path=repo,
@@ -384,7 +484,10 @@ def spawn_worker(
         clock=clock,
     )
     send_private_details(reporter=reporter, record=record)
-    logger.info(f"spawn stream={name} terminal={terminal.address} conversation={conversation.key}")
+    logger.info(
+        f"spawn stream={naming.terminal_name} terminal={terminal.address} "
+        f"conversation={conversation.key}"
+    )
     return record
 
 
@@ -441,7 +544,9 @@ def reopen_worker(
     if not record.started_by_pan:
         reporter.report(
             record.conversation,
-            SessionNotice(reason=SessionNoticeReason.DESK_SESSION_ENDED, session_name=name),
+            SessionNotice(
+                reason=SessionNoticeReason.DESK_SESSION_ENDED, session_name=record.display_name
+            ),
         )
         raise NotPanSessionError(f"{name} was not started by pan; not reopened")
     reply_mode = upgraded_reply_mode(record, reply_in_slack=reply_in_slack)
@@ -455,7 +560,9 @@ def reopen_worker(
         )
     except (SpawnError, TerminalHostError) as error:
         name_in_use = isinstance(error, TerminalNameTakenError)
-        failure = StartFailed(action=StartAction.REOPEN, session_name=name, name_in_use=name_in_use)
+        failure = StartFailed(
+            action=StartAction.REOPEN, session_name=record.display_name, name_in_use=name_in_use
+        )
         notice = start_failed_text(failure)
         reporter.report(record.conversation, failure)
         logger.info(f"reopen failed stream={name} conversation={record.conversation.key}")

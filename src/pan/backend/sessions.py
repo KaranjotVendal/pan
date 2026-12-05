@@ -195,6 +195,12 @@ def _summary(
         last_ask=last_ask_for(record),
         inbox_thread_name=_known_inbox_thread_name(record),
         label=record.status_label if record is not None else None,
+        session_name=pan_record.session_name if pan_record is not None else None,
+        topic=(
+            pan_record.branch_name
+            if pan_record is not None and pan_record.session_name is not None
+            else None
+        ),
         updated_at=record.updated_at if record is not None else None,
         parent=mapped.parent if mapped is not None else None,
         role=mapped.role if mapped is not None else SessionRole.STANDALONE,

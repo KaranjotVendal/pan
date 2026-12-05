@@ -16,6 +16,7 @@ from pan.backend.spawn import (
     reply_sentence,
     source_name,
     upgraded_reply_mode,
+    worktrees_folder,
 )
 from pan.backend.status_message import (
     check_state,
@@ -180,7 +181,8 @@ def send_to_session(
     label: str | None = None,
 ) -> ThreadRecord:
     # `pan send --to <selector>`: send the task to the live session the selector names exactly
-    # (address, name, or Herdr label or space; see resolve_target), pan's own or a desk
+    # (address, name, session name or topic, or Herdr label or space; see resolve_target),
+    # pan's own or a desk
     # session, and tie the thread to it (the session's previous thread is untied). The task
     # goes under the "From Slack" (or Telegram) line naming its Inbox thread. With no exact match, or a label
     # several sessions share, nothing is sent or posted: NoExactMatchError tells the
@@ -192,7 +194,7 @@ def send_to_session(
     # `text` itself.
     terminals = terminal_host.list_terminals()
     try:
-        target = resolve_target(selector, terminals)
+        target = resolve_target(selector, terminals, thread_map.records())
     except (TargetNotFoundError, TargetAmbiguousError) as error:
         logger.info(f"no exact match for selector={selector} conversation={conversation.key}")
         raise NoExactMatchError(f"no session matches '{selector}' exactly") from error
@@ -330,7 +332,7 @@ def follow_up_to_session(
                 conversation,
                 SessionNotice(
                     reason=SessionNoticeReason.DESK_SESSION_ENDED,
-                    session_name=record.terminal_name,
+                    session_name=record.display_name,
                 ),
             )
         raise TerminalGoneError(f"the session {record.terminal_name} has ended")
@@ -379,7 +381,7 @@ def forget_thread(*, conversation: Conversation, thread_map: ThreadMap, reporter
     thread_map.untie(conversation)
     reporter.report(
         conversation,
-        SessionNotice(reason=SessionNoticeReason.THREAD_UNTIED, session_name=record.terminal_name),
+        SessionNotice(reason=SessionNoticeReason.THREAD_UNTIED, session_name=record.display_name),
     )
     logger.info(f"forget conversation={conversation.key}")
 
@@ -457,14 +459,14 @@ def interrupt_thread(
             conversation,
             SessionNotice(
                 reason=SessionNoticeReason.NOT_INTERRUPTED_DESK_SESSION,
-                session_name=record.terminal_name,
+                session_name=record.display_name,
             ),
         )
         raise NotPanSessionError(
             f"{record.terminal_name} was not started by pan, so pan never interrupts it"
         )
     not_running = SessionNotice(
-        reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name=record.terminal_name
+        reason=SessionNoticeReason.NOT_INTERRUPTED_NOT_RUNNING, session_name=record.display_name
     )
     terminal = _live_terminal(terminal_host, record) if record.terminal_address else None
     if terminal is None:
@@ -491,7 +493,7 @@ def interrupt_thread(
     _report_best_effort(
         reporter,
         conversation,
-        SessionNotice(reason=SessionNoticeReason.INTERRUPTED, session_name=record.terminal_name),
+        SessionNotice(reason=SessionNoticeReason.INTERRUPTED, session_name=record.display_name),
     )
 
 
@@ -649,10 +651,18 @@ def force_branch_delete(branch: BranchStatus, *, discard: bool) -> bool:
     return discard or branch.commits_not_in_base == 0 or branch.upstream_gone
 
 
-def _is_pan_worktree(worktree_path: Path, worktree_base: Path) -> bool:
-    resolved_path = worktree_path.resolve()
-    resolved_base = worktree_base.resolve()
-    return resolved_path != resolved_base and resolved_path.is_relative_to(resolved_base)
+def _is_pan_worktree(record: ThreadRecord, worktree_base: Path | None) -> bool:
+    # A folder pan may remove: strictly inside the `<repo>-worktrees` folder beside the
+    # record's repo, or (records from before per-repo folders) inside the legacy
+    # orchestrator.worktree_base when one is configured.
+    roots = [worktrees_folder(record.repo_path)] if record.repo_path is not None else []
+    if worktree_base is not None:
+        roots.append(worktree_base)
+    resolved_path = record.worktree_path.resolve()
+    return any(
+        resolved_path != root.resolve() and resolved_path.is_relative_to(root.resolve())
+        for root in roots
+    )
 
 
 def _repo_without_worktree(
@@ -667,7 +677,7 @@ def _repo_without_worktree(
     if not fallback_repo.is_dir():
         return None
     try:
-        has_branch = git.branch_status(fallback_repo, record.terminal_name) is not None
+        has_branch = git.branch_status(fallback_repo, record.branch_name) is not None
     except GitWorktreeError:
         return None
     return fallback_repo if has_branch else None
@@ -705,7 +715,7 @@ def _read_worktree_and_branch(
     record: ThreadRecord,
     *,
     conversation: Conversation,
-    worktree_base: Path,
+    worktree_base: Path | None,
     fallback_repo: Path,
     git: GitWorktreeAdapter,
     reporter: Reporter,
@@ -713,20 +723,20 @@ def _read_worktree_and_branch(
     # The session's worktree (None when its folder is gone), the repository it belongs to
     # (None when unknown) and the session's branch there (None when it has none). A folder
     # outside pan's worktrees, or a main checkout, is refused before anything is touched.
-    name = record.terminal_name
+    name = record.display_name
     worktree_path = record.worktree_path
     worktree: WorktreeStatus | None = None
     branch: BranchStatus | None = None
     try:
         if worktree_path.exists():
-            if not _is_pan_worktree(worktree_path, worktree_base):
+            if not _is_pan_worktree(record, worktree_base):
                 reporter.report(
                     conversation,
                     SessionNotice(
                         reason=SessionNoticeReason.FOLDER_OUTSIDE_WORKTREES, session_name=name
                     ),
                 )
-                raise UnsafeWorktreeError(f"{worktree_path} is not under {worktree_base}")
+                raise UnsafeWorktreeError(f"{worktree_path} is not in a pan worktrees folder")
             worktree = git.worktree_status(worktree_path)
             if worktree.is_main_worktree:
                 reporter.report(
@@ -740,7 +750,7 @@ def _read_worktree_and_branch(
         else:
             repo = _repo_without_worktree(record, fallback_repo, git)
         if repo is not None:
-            branch = git.branch_status(repo, name)
+            branch = git.branch_status(repo, record.branch_name)
     except GitWorktreeError:
         reporter.report(
             conversation,
@@ -794,7 +804,7 @@ def _remove_worktree_and_branch(
 ) -> tuple[bool, bool]:
     # Removes the worktree (or, when the folder is already gone, the repository's record of
     # it) and then the branch; returns whether the worktree was removed and the branch deleted.
-    name = record.terminal_name
+    name = record.display_name
     worktree_removed = False
     branch_deleted = False
     try:
@@ -806,7 +816,9 @@ def _remove_worktree_and_branch(
         elif repo is not None:
             git.prune_worktrees(repo)
         if repo is not None and branch is not None:
-            git.delete_branch(repo, name, force=force_branch_delete(branch, discard=discard))
+            git.delete_branch(
+                repo, record.branch_name, force=force_branch_delete(branch, discard=discard)
+            )
             branch_deleted = True
     except GitWorktreeError:
         # The terminal is gone but the cleanup is not finished: the record keeps its status
@@ -845,7 +857,7 @@ def done_thread(
     *,
     conversation: Conversation,
     discard: bool,
-    worktree_base: Path,
+    worktree_base: Path | None,
     fallback_repo: Path,
     thread_map: ThreadMap,
     terminal_host: TerminalHost,
@@ -870,7 +882,7 @@ def done_thread(
         reporter.report(conversation, ThreadNotice(reason=ThreadNoticeReason.NO_SESSION))
         _end_request(attachments, reply_index, conversation)
         return
-    name = record.terminal_name
+    name = record.display_name
 
     if not record.started_by_pan:
         thread_map.untie(conversation)
@@ -912,7 +924,7 @@ def done_thread(
         reporter=reporter,
     )
 
-    thread_map.update_status(conversation, WorkerStatus.DONE, session_name=name)
+    thread_map.update_status(conversation, WorkerStatus.DONE, session_name=record.terminal_name)
     thread_map.untie(conversation)
     _end_request(attachments, reply_index, conversation)
     publish_status(

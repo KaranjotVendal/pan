@@ -366,6 +366,9 @@ class GitWorktreeAdapter(Protocol):
     # Read-only. None when the repository has no such local branch.
     def branch_status(self, repo: Path, branch: str) -> BranchStatus | None: ...
 
+    # Read-only. Whether the repository has a local branch named exactly `branch`.
+    def branch_exists(self, repo: Path, branch: str) -> bool: ...
+
     # `force` also removes a worktree holding uncommitted or untracked files.
     def remove_worktree(self, path: Path, *, force: bool) -> None: ...
 
@@ -379,6 +382,7 @@ class GitWorktreeAdapter(Protocol):
 class AgentLauncher(Protocol):
     # Starts a worker agent in a new terminal named `name`, in the worktree, with the task
     # brief as its first task; continue_session resumes the worktree's last conversation.
+    # `session_name`, when given, is the agent's own display label for the session.
     # The orchestrator (spawn_worker) owns ThreadRecord construction, since the record's
     # conversation is not the launcher's.
     def launch(
@@ -389,6 +393,7 @@ class AgentLauncher(Protocol):
         labels: dict[str, str],
         *,
         continue_session: bool = False,
+        session_name: str | None = None,
     ) -> Terminal: ...
 
 

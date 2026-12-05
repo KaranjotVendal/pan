@@ -388,6 +388,41 @@ def test_collect_sessions_carries_the_thread_channel_and_label(status_label: str
     assert summary.updated_at == record.updated_at
 
 
+@pytest.mark.parametrize(
+    "names, started_by_pan, expected_session_name, expected_topic",
+    [
+        (
+            {"session_name": "pan date-today stream", "branch": "date-today"},
+            True,
+            "pan date-today stream",
+            "date-today",
+        ),
+        ({}, True, None, None),
+        ({"session_name": "pan date-today stream", "branch": "date-today"}, False, None, None),
+    ],
+    ids=["named-by-the-convention", "stored-before-session-names", "desk-session"],
+)
+def test_collect_sessions_carries_the_session_name_and_topic(
+    names: dict[str, str],
+    started_by_pan: bool,
+    expected_session_name: str | None,
+    expected_topic: str | None,
+) -> None:
+    record = _record("t-1", "pan-date-today-stream", "t12", "/tmp/worktree").model_copy(
+        update={**names, "started_by_pan": started_by_pan}
+    )
+
+    (summary,) = _collect(
+        _terminal_host_with(
+            make_terminal("t12", name="pan-date-today-stream", cwd=Path("/tmp/worktree"))
+        ),
+        FakeThreadMap([record]),
+    )
+
+    assert summary.session_name == expected_session_name
+    assert summary.topic == expected_topic
+
+
 def test_collect_sessions_leaves_the_thread_channel_and_label_blank_without_a_record() -> None:
     (summary,) = _collect(
         _terminal_host_with(make_terminal("t12", name="desk-api")), FakeThreadMap([])
