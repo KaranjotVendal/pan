@@ -103,6 +103,7 @@ from pan.core.models import (
 )
 from pan.core.seams import Reporter, ThreadMap
 from pan.data.adapters.launchd import build_service_manager
+from pan.data.desk_instructions import FileDeskInstructions
 from pan.data.threadmap import conversation_for_id
 from pan.frontend.hooks.inbox_link import inbox_link_hook
 from pan.frontend.hooks.notification import notification_hook
@@ -1232,16 +1233,19 @@ def interrupt(
 
 @app.command()
 def up() -> None:
-    """Ensure the orchestrator runs in its hc terminal, mark workers lost while pan was down
-    FAILED, and wake an already-running orchestrator once. Safe to run any time."""
+    """Write the desk's AGENTS.md into its folder, ensure the orchestrator runs in its hc
+    terminal, mark workers lost while pan was down FAILED, and wake an already-running
+    orchestrator once. Safe to run any time."""
     wiring = load_wiring()
     config = wiring.config
     report = bring_up(
         wiring.terminal_host,
         wiring.thread_map,
+        FileDeskInstructions(),
         terminal=config.orchestrator.terminal,
         cwd=config.orchestrator.cwd,
         command=config.orchestrator.command,
+        parent=config.orchestrator.parent,
     )
     state = "started" if report.started else "already running"
     typer.echo(
@@ -1253,6 +1257,11 @@ def up() -> None:
         )
     if not report.started and not report.woke:
         typer.echo("could not wake the orchestrator; it will drain on its next wake")
+    if not report.desk_instructions_written:
+        typer.echo(
+            "desk instructions not written: the desk folder has an AGENTS.md pan did not "
+            "write, or the write failed (see the log)"
+        )
 
 
 def _run() -> int:

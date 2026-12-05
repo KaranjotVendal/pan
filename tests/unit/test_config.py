@@ -67,7 +67,8 @@ def test_omitted_optional_sections_fall_back_to_defaults(tmp_path: Path) -> None
     config = load_config(_write_config(tmp_path, _minimal_config()))
 
     assert config.slack.socket_mode is True
-    assert config.orchestrator.terminal == "pan-orchestrator"
+    assert config.orchestrator.terminal == "pan-desk"
+    assert config.orchestrator.parent is None
     assert config.orchestrator.app_space is None
     assert config.orchestrator.command == ["claude"]
     assert config.users == {}

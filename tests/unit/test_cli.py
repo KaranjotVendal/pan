@@ -82,6 +82,7 @@ from pan.core.models import (
     WorktreeStatus,
 )
 from pan.data.adapters.hc import HcError, ShellHcAdapter
+from pan.data.desk_instructions import DESK_INSTRUCTIONS_PATH
 from pan.data.drained import FileDrainedLog, drained_log_path
 from pan.data.inbox import FileInboxStore
 from pan.data.threadmap import FileThreadMap
@@ -506,7 +507,7 @@ def test_watcher_builds_from_config_and_starts(
 
     assert result.exit_code == 0
     # Built from config: the hc adapter, the orchestrator terminal name, the inbox dir.
-    assert captured["args"] == (terminal_host, "pan-orchestrator", config.paths.inbox)
+    assert captured["args"] == (terminal_host, "pan-desk", config.paths.inbox)
     assert captured["started"] is True
     # Its sweep says, once, that no stream was picked.
     captured["sweep"]()
@@ -1242,13 +1243,62 @@ def test_up_starts_the_orchestrator_from_config(
 
     assert result.exit_code == 0
     (run,) = terminal_host.runs
-    assert run.name == "pan-orchestrator"
+    assert run.name == "pan-desk"
     assert run.cwd == config.orchestrator.cwd
     assert run.argv[0] == "claude"
+    assert run.parent is None
     assert result.stdout.splitlines() == [
-        "orchestrator pan-orchestrator started at t101",
+        "orchestrator pan-desk started at t101",
         "marked 1 lost worker(s) failed: t-1",
     ]
+
+
+@pytest.mark.parametrize(
+    ("existing_text", "expected_written"),
+    [(None, True), ("# a repo's own guide\n", False)],
+    ids=["new-folder", "foreign-agents-file"],
+)
+def test_up_writes_the_desk_instructions_into_the_desk_folder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    existing_text: str | None,
+    expected_written: bool,
+) -> None:
+    config = _use_config(monkeypatch, tmp_path)
+    agents_file = config.orchestrator.cwd / "AGENTS.md"
+    if existing_text is not None:
+        config.orchestrator.cwd.mkdir()
+        agents_file.write_text(existing_text)
+    _use_terminal_host(monkeypatch, FakeTerminalHost())
+
+    result = runner.invoke(cli.app, ["up"])
+
+    assert result.exit_code == 0
+    if expected_written:
+        assert agents_file.read_text() == DESK_INSTRUCTIONS_PATH.read_text()
+    else:
+        assert agents_file.read_text() == existing_text
+    assert ("desk instructions not written" in result.stdout) is not expected_written
+
+
+def test_up_starts_the_desk_under_the_configured_parent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = _make_config(tmp_path)
+    config = config.model_copy(
+        update={"orchestrator": config.orchestrator.model_copy(update={"parent": "home-base"})}
+    )
+    monkeypatch.setattr(wiring, "load_config", lambda: config)
+    _use_project_map(monkeypatch, FakeProjectMapSource())
+    terminal_host = _use_terminal_host(monkeypatch, FakeTerminalHost())
+    terminal_host.add(make_terminal("t7", name="home-base", agent="claude-code"))
+
+    result = runner.invoke(cli.app, ["up"])
+
+    assert result.exit_code == 0
+    (run,) = terminal_host.runs
+    assert run.name == "pan-desk"
+    assert run.parent == "home-base"
 
 
 @pytest.mark.parametrize(
@@ -1348,7 +1398,7 @@ _SESSIONS_FOR_REQUESTER = [*_SESSIONS_IN_THREAD, "--requester", "U000TEST"]
             "• *pan-ocr* · Waiting for you · <https://example.slack.com/p2|thread>",
         ),
         (
-            "t-pan-docs,t-pan-orchestrator,t9",
+            "t-pan-docs,t-pan-desk,t9",
             "*Your sessions*\n• *pan-docs* · Idle",
         ),
         ("t9", "None of those sessions is running."),
@@ -1363,7 +1413,7 @@ def test_sessions_show_sends_the_chosen_sessions_to_the_requester_only(
     summaries = [
         _threaded("pan-docs", AgentStatus.IDLE, "1700000000.000300"),
         _threaded("pan-ocr", AgentStatus.BLOCKED, "1700000000.000200"),
-        _threaded("pan-orchestrator", AgentStatus.BLOCKED, "1700000000.000400"),
+        _threaded("pan-desk", AgentStatus.BLOCKED, "1700000000.000400"),
     ]
     monkeypatch.setattr(
         cli, "collect_sessions", lambda terminal_host, thread_map, project_map_source: summaries

@@ -126,16 +126,30 @@ def _label_arguments(labels: dict[str, str]) -> list[str]:
 
 class ShellHcAdapter:
     # The hc implementation of the TerminalHost seam. hc labels are supported natively.
-    def run(self, *, name: str, cwd: Path, argv: list[str], labels: dict[str, str]) -> Terminal:
-        # Start a program in a new background terminal. `--no-parent` keeps it independent
-        # of whichever terminal invoked pan, so it outlives that session and hc types no
-        # notes about it into it (INV-2).
+    def run(
+        self,
+        *,
+        name: str,
+        cwd: Path,
+        argv: list[str],
+        labels: dict[str, str],
+        parent: str | None = None,
+    ) -> Terminal:
+        # Start a program in a new background terminal. With no parent, `--no-parent` keeps it
+        # independent of whichever terminal invoked pan, so it outlives that session and hc
+        # types no notes about it into it (INV-2). With a parent, `--outlive-parent` and
+        # `--no-notify` keep the same two guarantees under that parent.
+        parent_arguments = (
+            ["--no-parent"]
+            if parent is None
+            else ["--parent", parent, "--outlive-parent", "--no-notify"]
+        )
         result = self._run(
             [
                 "run",
                 "--bg",
                 "--json",
-                "--no-parent",
+                *parent_arguments,
                 "--name",
                 name,
                 "--cwd",

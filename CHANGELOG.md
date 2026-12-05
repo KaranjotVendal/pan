@@ -9,6 +9,37 @@ as it works.
 
 ### Added
 
+- The pan desk: the orchestrator session is now called the pan desk, and its default hc terminal
+  name is `pan-desk` (was `pan-orchestrator`; a config that sets `orchestrator.terminal` keeps its
+  name). New optional config `orchestrator.parent` (an hc terminal name or address, the person's
+  home base): `pan up` starts the desk under it with `hc run --parent <parent> --outlive-parent
+  --no-notify` instead of `--no-parent`, so the desk outlives that session and hc types no notes
+  about it there. `TerminalHost.run` gains an optional `parent`; workers still always run with
+  `--no-parent`. A parent that is gone or not live is skipped with a value-free warning and the
+  desk starts with no parent; `pan up` never fails for it, and a desk already running is not
+  re-parented. The boot brief now says "You are the persistent pan desk" and, with a live parent,
+  "Your parent session is <name>." The orchestrating skill names the role the pan desk and adds
+  two rules: with a parent, send it only one-line `blocked`/`error` milestones (`hc send <parent>
+  "<status>: pan desk - <short reason>"`); and a request that is not about starting, steering,
+  checking or closing a session is answered in the thread as one for the person's home base. The
+  worker brief says follow-ups arrive "from the pan desk".
+- The pan desk's own instructions: `src/pan/desk/AGENTS.md`, packaged with pan. `pan up` writes
+  it into `orchestrator.cwd` on every run, before starting or waking the desk
+  (`data/desk_instructions.FileDeskInstructions` behind the new `DeskInstructions` seam), creating
+  the folder with mode 0700 when missing. It says who the desk is (its one job is the
+  orchestrating skill) and what is not its job even when other instructions or hooks suggest it
+  (the Plannotator Inbox, building pan, orchestrating, cross-project decisions), and that other
+  sessions may steer the sessions it starts. An existing `AGENTS.md` whose first line is not pan's
+  marker (`<!-- written by pan up`) is kept, with a value-free warning; `pan up` then prints that
+  the instructions were not written. A failed write never stops `pan up`. `UpReport` gains
+  `desk_instructions_written`. The README's sample config now runs the desk in `~/.pan/desk`, a
+  folder outside any repo, so it loads no repo's developer guide or memory.
+- The orchestrating skill checks for existing work before starting a session: a request in an
+  untied thread that is plainly about a project with a live orchestrator, or about work a running
+  session is doing, is proposed first with the existing `pan propose --project-candidate` /
+  `--candidate` (Yes/No or numbered buttons). Yes confirms as usual; no cancels and starts a
+  session for the stored task; no match starts a session without asking.
+
 - Slack agent session status, behind the new config flag `slack.agent_sessions` (default
   false; off, nothing changes). `SlackReporter` sets the thread's agent session status on every
   `StatusChanged` through the new `SlackAdapter.set_session_status` (`agents.sessions.setStatus`

@@ -57,11 +57,9 @@ def test_on_inbox_changed_sends_only_the_content_free_wake_instruction() -> None
     # and presses Enter; no message content, no separate keypress (INV-2).
     terminal_host = FakeTerminalHost()
 
-    WatchdogInboxWatcher(
-        terminal_host, "pan-orchestrator", Path("/tmp/pan-inbox")
-    ).on_inbox_changed()
+    WatchdogInboxWatcher(terminal_host, "pan-desk", Path("/tmp/pan-inbox")).on_inbox_changed()
 
-    assert terminal_host.sent == [("pan-orchestrator", wake_instruction(orchestrating_skill()))]
+    assert terminal_host.sent == [("pan-desk", wake_instruction(orchestrating_skill()))]
 
 
 @pytest.mark.parametrize(
@@ -80,9 +78,7 @@ def test_on_inbox_changed_logs_and_survives_terminal_host_failures(
     # the next change (or `pan up`) wakes the orchestrator instead.
     terminal_host = FakeTerminalHost(errors={"send": send_error})
 
-    WatchdogInboxWatcher(
-        terminal_host, "pan-orchestrator", Path("/tmp/pan-inbox")
-    ).on_inbox_changed()
+    WatchdogInboxWatcher(terminal_host, "pan-desk", Path("/tmp/pan-inbox")).on_inbox_changed()
 
     assert terminal_host.sent == []
 
@@ -96,12 +92,10 @@ def test_on_inbox_changed_sends_a_versionless_wake_when_the_skill_is_unreadable(
     )
     terminal_host = FakeTerminalHost()
 
-    WatchdogInboxWatcher(
-        terminal_host, "pan-orchestrator", Path("/tmp/pan-inbox")
-    ).on_inbox_changed()
+    WatchdogInboxWatcher(terminal_host, "pan-desk", Path("/tmp/pan-inbox")).on_inbox_changed()
 
     expected = wake_instruction(SkillVersion(path=missing_skill, version=None))
-    assert terminal_host.sent == [("pan-orchestrator", expected)]
+    assert terminal_host.sent == [("pan-desk", expected)]
     assert "pan could not read its version" in expected
 
 
@@ -161,7 +155,7 @@ def test_start_schedules_handler_on_inbox_dir_and_starts_observer(
     timer_factory = FakeTimerFactory()
     terminal_host = FakeTerminalHost()
     watcher = WatchdogInboxWatcher(
-        terminal_host, "pan-orchestrator", inbox_dir, timer_factory=timer_factory
+        terminal_host, "pan-desk", inbox_dir, timer_factory=timer_factory
     )
     watcher.start()
 
@@ -181,7 +175,7 @@ def test_start_schedules_handler_on_inbox_dir_and_starts_observer(
     (timer,) = timer_factory.timers
     assert timer.interval == WATCHER_DEBOUNCE_SECONDS
     timer.fire()
-    assert terminal_host.sent == [("pan-orchestrator", wake_instruction(orchestrating_skill()))]
+    assert terminal_host.sent == [("pan-desk", wake_instruction(orchestrating_skill()))]
 
 
 _INBOX = "/inbox"
@@ -217,7 +211,7 @@ def test_inbox_event_handler_forwards_only_new_entries(
     monkeypatch.setattr("pan.frontend.watcher.Observer", lambda: observer)
     timer_factory = FakeTimerFactory()
     WatchdogInboxWatcher(
-        FakeTerminalHost(), "pan-orchestrator", tmp_path / "inbox", timer_factory=timer_factory
+        FakeTerminalHost(), "pan-desk", tmp_path / "inbox", timer_factory=timer_factory
     ).start()
     (handler, _path), _kwargs = observer.schedule.call_args
 
@@ -269,7 +263,7 @@ def test_start_runs_the_sweep_while_the_watcher_runs(
 
     WatchdogInboxWatcher(
         FakeTerminalHost(),
-        "pan-orchestrator",
+        "pan-desk",
         tmp_path / "inbox",
         timer_factory=timer_factory,
         sweep=lambda: None,

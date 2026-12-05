@@ -315,8 +315,8 @@ def _reject_herdr_era_orchestrator(raw_config: dict, config_path: Path) -> None:
     if isinstance(orchestrator, dict) and "pane_id" in orchestrator:
         raise ConfigMissingError(
             f"config orchestrator.pane_id is no longer used: {config_path}. Replace it with "
-            "orchestrator.terminal (the orchestrator's hc terminal name, default "
-            "pan-orchestrator) and orchestrator.cwd (the folder the orchestrator runs in)"
+            "orchestrator.terminal (the pan desk's hc terminal name, default "
+            "pan-desk) and orchestrator.cwd (the folder the pan desk runs in)"
         )
 
 

@@ -98,11 +98,11 @@ _WORKER_BRIEF_PREAMBLE = (
     'and progress, in a thread named exactly "{inbox_thread_name}". Send a first short message '
     "there before you start the work. {reply_sentence} {relayed_follow_up_sentence}"
 )
-# Follow-ups are typed into the session from the orchestrator's terminal, so hc labels them as
+# Follow-ups are typed into the session from the pan desk's terminal, so hc labels them as
 # coming from it; without this a session took them for another agent and answered with
 # `hc send`.
 _RELAYED_FOLLOW_UP_SENTENCE = (
-    "Messages that arrive from pan-orchestrator are the person's follow-ups relayed from "
+    "Messages that arrive from the pan desk are the person's follow-ups relayed from "
     "{source}: answer them as usual, and never reply with `hc send`."
 )
 # Tells a session who replies where its request came from. pan's Stop hook posts the final

@@ -13,6 +13,7 @@ class RunRequest:
     cwd: Path
     argv: list[str]
     labels: dict[str, str]
+    parent: str | None = None
 
 
 def make_terminal(
@@ -63,17 +64,26 @@ class FakeTerminalHost:
         self.labels[terminal.address] = labels or {}
         return terminal
 
-    def run(self, *, name: str, cwd: Path, argv: list[str], labels: dict[str, str]) -> Terminal:
+    def run(
+        self,
+        *,
+        name: str,
+        cwd: Path,
+        argv: list[str],
+        labels: dict[str, str],
+        parent: str | None = None,
+    ) -> Terminal:
         self.timeline.append("run")
         if "run" in self.errors:
             raise self.errors["run"]
-        self.runs.append(RunRequest(name=name, cwd=cwd, argv=argv, labels=labels))
+        self.runs.append(RunRequest(name=name, cwd=cwd, argv=argv, labels=labels, parent=parent))
         terminal = make_terminal(
             f"t{100 + len(self.runs)}",
             name=name,
             cwd=cwd,
             agent=argv[0],
             agent_status=AgentStatus.NONE,
+            parent=parent,
         )
         return self.add(terminal, labels)
 

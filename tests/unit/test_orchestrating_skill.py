@@ -86,3 +86,36 @@ def test_orchestrator_text_without_a_version_still_names_the_path(
 
     assert expected_phrase in text
     assert "version None" not in text
+
+
+@pytest.mark.parametrize(
+    ("parent", "expected_parent_sentence"),
+    [(None, None), ("home-base", "Your parent session is home-base.")],
+    ids=["no-parent", "parent"],
+)
+def test_boot_brief_names_the_pan_desk_and_any_parent(
+    parent: str | None, expected_parent_sentence: str | None
+) -> None:
+    text = orchestrator_boot_brief(
+        SkillVersion(path=Path("/opt/pan/SKILL.md"), version="0123456789ab"), parent
+    )
+
+    assert text.startswith("You are the persistent pan desk.")
+    if expected_parent_sentence is None:
+        assert "parent" not in text
+    else:
+        assert expected_parent_sentence in text
+
+
+@pytest.mark.parametrize(
+    "expected_phrase",
+    [
+        "the persistent pan desk",
+        'hc send <parent> "<status>: pan desk - <short reason>"',
+        "home base",
+        "**Before starting a session**",
+        "start the session for `open_question.task`",
+    ],
+)
+def test_packaged_skill_carries_the_desk_rules(expected_phrase: str) -> None:
+    assert expected_phrase in ORCHESTRATING_SKILL_PATH.read_text()
