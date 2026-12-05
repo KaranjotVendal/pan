@@ -109,6 +109,11 @@ Config is JSON at `~/.config/pan/config.json` and contains **no secrets**. A min
   and `orchestrator.app_space` is a Herdr app space id (from `herdr-app ls`): when set, each worker
   appears as a tab in that space; when absent, workers stay hidden (watch any of them with
   `hc attach <terminal>`). pan never creates spaces.
+- `orchestrator.default_repo` (optional) is the repo a session starts in when the request names
+  no project or repo (`pan spawn` without `--repo`); `pan done` also looks there for a session's
+  branch when its worktree folder is gone. Set it when the desk runs outside a repo, as with
+  `orchestrator.cwd` above: without it, `pan spawn` uses the folder it runs from, the desk's own
+  folder, which is not a git repo, so every start without `--repo` fails (exit 15). `~` expands.
 - `orchestrator.parent` (optional) is an hc terminal name or address, typically your home-base
   session: `pan up` starts the desk under it (`hc run --parent <parent> --outlive-parent
   --no-notify`). The desk keeps running if that session ends, hc types no notes about the desk

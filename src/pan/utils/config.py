@@ -298,7 +298,7 @@ def _expand_user_paths(raw_config: dict) -> None:
 
     orchestrator = raw_config.get("orchestrator")
     if isinstance(orchestrator, dict):
-        for key in ("worktree_base", "cwd"):
+        for key in ("worktree_base", "cwd", "default_repo"):
             value = orchestrator.get(key)
             if isinstance(value, str):
                 orchestrator[key] = str(Path(value).expanduser())

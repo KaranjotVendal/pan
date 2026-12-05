@@ -547,6 +547,13 @@ as it works.
 
 ### Fixed
 
+- A session the request names no repo for starts in the new optional config
+  `orchestrator.default_repo` when it is set. Since the pan desk runs in its own folder
+  (`orchestrator.cwd`, not a git repo), `pan spawn` without `--repo` used that folder as the repo
+  and every such start failed (exit 15); without `default_repo` it still uses the folder it runs
+  from. `pan done` looks for a session's branch in `default_repo` when set, else in
+  `orchestrator.cwd` as before. `~` in it expands like the other orchestrator paths.
+
 - `pan service install` retries loading each agent for up to 15 seconds instead of 3. The Telegram
   gateway can take over 10 seconds to stop (it finishes its open long poll), and its agent was
   sometimes left unloaded after a reinstall.

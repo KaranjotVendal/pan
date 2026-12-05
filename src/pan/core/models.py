@@ -610,6 +610,10 @@ class OrchestratorConfig(BaseModel, frozen=True):
     # last argument. Add permission flags here if the orchestrator should not prompt.
     command: list[str] = Field(default_factory=lambda: ["claude"])
     worktree_base: Path
+    # Optional repo a session starts in when the request names no project or repo. The desk
+    # runs in its own folder (`cwd`), usually not a repo; absent, pan spawn uses the folder
+    # it runs from and pan done falls back to `cwd`.
+    default_repo: Path | None = None
     # Optional Herdr app space id. When set, each worker is labelled into that space so it
     # shows as a tab; when absent, workers stay hidden. pan never creates spaces.
     app_space: str | None = None

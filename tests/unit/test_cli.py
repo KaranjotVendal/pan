@@ -426,6 +426,67 @@ def test_spawn_wires_to_spawn_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 
 @pytest.mark.parametrize(
+    ("default_repo", "repo_arguments", "expected_repo"),
+    [
+        (None, [], "cwd"),
+        ("default", [], "default"),
+        ("default", ["--repo", "named"], "named"),
+        (None, ["--repo", "named"], "named"),
+    ],
+    ids=["no-default-uses-cwd", "default-repo", "repo-beats-default", "repo-without-default"],
+)
+def test_spawn_picks_the_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    default_repo: str | None,
+    repo_arguments: list[str],
+    expected_repo: str,
+) -> None:
+    # The desk runs in its own folder, not a repo: a request naming no repo starts in
+    # orchestrator.default_repo when it is set, else in the folder pan was run from.
+    config = _make_config(tmp_path)
+    if default_repo is not None:
+        config = config.model_copy(
+            update={
+                "orchestrator": config.orchestrator.model_copy(
+                    update={"default_repo": tmp_path / default_repo}
+                )
+            }
+        )
+    monkeypatch.setattr(wiring, "load_config", lambda: config)
+    _use_slack(monkeypatch)
+    run_folder = tmp_path / "cwd"
+    run_folder.mkdir()
+    monkeypatch.chdir(run_folder)
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "spawn_worker", lambda **kwargs: captured.update(kwargs))
+    resolved_arguments = [
+        str(tmp_path / argument) if argument == "named" else argument for argument in repo_arguments
+    ]
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "spawn",
+            "--thread",
+            "t-1",
+            "--channel",
+            "C1",
+            "--task",
+            "build it",
+            "--requester",
+            "U0TEST",
+            "--request-text",
+            "build it",
+            *resolved_arguments,
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert captured["repo"].resolve() == (tmp_path / expected_repo).resolve()
+
+
+@pytest.mark.parametrize(
     ("extra_arguments", "expected_from_thread_reply"),
     [([], False), (["--thread-reply"], True)],
     ids=["top-level", "thread-reply"],
@@ -1606,6 +1667,40 @@ def test_done_command_wires_to_done_thread(
     assert captured["discard"] is expected_discard
     assert captured["worktree_base"] == config.orchestrator.worktree_base
     assert captured["fallback_repo"] == config.orchestrator.cwd
+
+
+@pytest.mark.parametrize(
+    ("default_repo", "expected_fallback"),
+    [(None, "pan"), ("default", "default")],
+    ids=["no-default-uses-desk-folder", "default-repo"],
+)
+def test_done_command_falls_back_to_the_default_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    default_repo: str | None,
+    expected_fallback: str,
+) -> None:
+    config = _make_config(tmp_path)
+    if default_repo is not None:
+        config = config.model_copy(
+            update={
+                "orchestrator": config.orchestrator.model_copy(
+                    update={"default_repo": tmp_path / default_repo}
+                )
+            }
+        )
+    monkeypatch.setattr(wiring, "load_config", lambda: config)
+    _use_project_map(monkeypatch, FakeProjectMapSource())
+    _tie_gate_thread(config)
+    _use_terminal_host(monkeypatch, FakeTerminalHost())
+    _use_slack(monkeypatch)
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "done_thread", lambda **kwargs: captured.update(kwargs))
+
+    result = runner.invoke(cli.app, ["done", "--thread", _GATE_THREAD, "--channel", "C000TEST"])
+
+    assert result.exit_code == 0
+    assert captured["fallback_repo"] == tmp_path / expected_fallback
 
 
 @pytest.mark.parametrize(
