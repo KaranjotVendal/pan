@@ -170,7 +170,7 @@ def test_an_answer_converts_to_slack_mrkdwn(answer: str, expected: str) -> None:
     "text, expected",
     [
         ("see /Users/someone/dev/pan-worktrees/pan-7", "see .../pan-7"),
-        ("in /home/someone/repo/", "in .../repo"),
+        ("in /home/someone/repo/", "in .../repo/"),
         ("at ~/dev/pan/src/app.py, line 3", "at .../app.py, line 3"),
         ("(/Users/someone/a/b)", "(.../b)"),
         ("`/Users/someone/a/b`", "`.../b`"),
@@ -277,6 +277,36 @@ def test_an_answer_converts_to_slack_mrkdwn(answer: str, expected: str) -> None:
     ],
 )
 def test_redact_paths(text: str, expected: str) -> None:
+    assert redact_paths(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("/Users/someone/.pan/attachments/<request>/", ".../attachments/<request>/"),
+        ("`/Users/someone/.pan/attachments/<request>/`", "`.../attachments/<request>/`"),
+        ("```\n~/.pan/attachments/{request}/x\n```", "```\n.../attachments/{request}/x\n```"),
+        ("in /home/someone/repo/(old)", "in .../repo/(old)"),
+        (
+            "saved to /Users/someone/.pan/attachments/slack-C1-123.4/ ok",
+            "saved to .../slack-C1-123.4/ ok",
+        ),
+        ("`/Users/someone/.pan/attachments/slack-C1-123.4/`", "`.../slack-C1-123.4/`"),
+        ("see /Users/someone/a/b/.", "see .../b/."),
+        ("in ~/<x>", "in ...<x>"),
+    ],
+    ids=[
+        "folder-then-placeholder",
+        "folder-then-placeholder-in-code",
+        "folder-then-braces-in-a-fence",
+        "folder-then-parenthesis",
+        "folder-then-space",
+        "folder-at-end-of-code",
+        "folder-then-punctuation",
+        "home-folder-alone",
+    ],
+)
+def test_redact_paths_keeps_the_slash_that_ends_a_folder(text: str, expected: str) -> None:
     assert redact_paths(text) == expected
 
 
