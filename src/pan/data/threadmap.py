@@ -17,7 +17,7 @@ from pan.utils.logging import initialise_logger
 logger = initialise_logger(__name__)
 
 # Every read-modify-write of the thread map holds an exclusive advisory lock (flock) on this
-# file next to it, so two pan processes (the watcher's sweep and a `pan handoff`, say) never
+# file next to it, so two pan processes (a worker's hook and a `pan send`, say) never
 # overwrite each other's change. Reads take no lock: each write replaces the file atomically.
 THREAD_MAP_LOCK_SUFFIX = ".lock"
 
@@ -32,12 +32,6 @@ def record_key(record: ThreadRecord) -> str:
     # record, untied, and its hooks still find it. The conversation key holds the source, so a
     # Slack thread and an X post with the same id stay apart.
     return f"{record.conversation.key}:{record.terminal_name}"
-
-
-def _end_wait(record: ThreadRecord) -> None:
-    # A record no longer tied waits for no project's orchestrator.
-    if record.awaiting_handoff:
-        record.handoff = None
 
 
 def _current(candidates: list[ThreadRecord]) -> ThreadRecord | None:
@@ -164,9 +158,7 @@ class FileThreadMap:
         # Store the record as its thread's tie. One thread per session and one session per
         # thread: any other thread tied to the same session (same terminal name) is untied,
         # and so is the thread's previous session. Both keep their records, so their history
-        # stays readable and their hooks still find them. A thread waiting for a project's
-        # orchestrator is tied to the project, not to that session: several threads may wait
-        # on one orchestrator, and a session tie elsewhere leaves them waiting.
+        # stays readable and their hooks still find them.
         with self._locked():
             records = self._read_all()
             now = self._clock.now()
@@ -174,14 +166,10 @@ class FileThreadMap:
             for other_key, other in records.items():
                 if other_key == key or not other.tied:
                     continue
-                same_session = (
+                if (
                     other.terminal_name == record.terminal_name
-                    and not other.awaiting_handoff
-                    and not record.awaiting_handoff
-                )
-                if same_session or other.conversation.key == record.conversation.key:
-                    # Untied, it waits for nothing: a handoff still pending ends here.
-                    _end_wait(other)
+                    or other.conversation.key == record.conversation.key
+                ):
                     other.tied = False
                     other.updated_at = now
                     logger.info(
@@ -203,7 +191,6 @@ class FileThreadMap:
             now = self._clock.now()
             for record in records.values():
                 if record.conversation.key == conversation.key and record.tied:
-                    _end_wait(record)
                     record.tied = False
                     record.updated_at = now
             self._write_all(records)
@@ -290,46 +277,6 @@ class FileThreadMap:
             self._write_all(records)
             logger.info(f"threadmap task recorded conversation={conversation.key}")
 
-    def mark_handoff_nudged(
-        self, conversation: Conversation, *, session_name: str, nudged: bool = True
-    ) -> bool:
-        # Under the lock, so a thread handed on (or untied) since the caller looked is left
-        # alone: only a tied record still waiting for its project's orchestrator is changed,
-        # and only when its mark differs (`nudged` False clears it after a failed post). True
-        # when it was changed.
-        with self._locked():
-            records = self._read_all()
-            record = self._select(records, conversation, session_name)
-            if (
-                record is None
-                or not record.tied
-                or record.handoff is None
-                or not record.handoff.awaiting
-                or record.handoff.nudged is nudged
-            ):
-                return False
-            record.handoff = record.handoff.model_copy(update={"nudged": nudged})
-            record.updated_at = self._clock.now()
-            self._write_all(records)
-            logger.info(f"threadmap handoff nudged={nudged} conversation={conversation.key}")
-            return True
-
-    def end_handoff_wait(self, conversation: Conversation, *, session_name: str) -> bool:
-        # The orchestrator the thread waits for has ended: untie the waiting record and drop
-        # its handoff, only while it is still tied and waiting (so one caller wins). True when
-        # it was.
-        with self._locked():
-            records = self._read_all()
-            record = self._select(records, conversation, session_name)
-            if record is None or not record.tied or not record.awaiting_handoff:
-                return False
-            _end_wait(record)
-            record.tied = False
-            record.updated_at = self._clock.now()
-            self._write_all(records)
-            logger.info(f"threadmap handoff wait ended conversation={conversation.key}")
-            return True
-
     def record_session(
         self,
         conversation: Conversation,
@@ -367,12 +314,6 @@ def tie_note(record: ThreadRecord | None) -> str | None:
     # because the tie can change between the gateway writing the item and the drain.
     if record is None or not record.tied:
         return None
-    if record.handoff is not None and record.handoff.awaiting:
-        return (
-            f"this thread waits for the {record.handoff.project} project's orchestrator to pick "
-            "a stream; send follow-ups there with pan send (no --to); never start a second "
-            "session for the same work"
-        )
     return (
         f"this thread's work belongs to {record.terminal_name} ({record.status.value}); "
         "send follow-ups there; never start a second session for the same work"

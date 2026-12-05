@@ -91,21 +91,11 @@ def _status(**changes: object) -> StatusChanged:
             "pan-atlas-export · 4m elapsed · updated 10:04 UTC · answers posted here",
         ),
         (
-            _status(label=None, task_started_at=None, project="atlas", awaiting_handoff=True),
-            "Working\nHanded to atlas\npan-atlas-export · updated 10:04 UTC",
-        ),
-        (
-            _status(state=StatusState.FINISHED, project="atlas"),
-            "Finished: flaky export test\nHanded to pan-atlas-export in atlas\n"
-            "pan-atlas-export · 4m elapsed · updated 10:04 UTC",
-        ),
-        (
-            _status(session_name="pan_a*b", label="fix `parse` & *bold*", project="R&D <x>"),
-            "Working: fix `parse` & *bold*\nHanded to pan_a*b in R&D <x>\n"
-            "pan_a*b · 4m elapsed · updated 10:04 UTC",
+            _status(session_name="pan_a*b", label="fix `parse` & *bold*"),
+            "Working: fix `parse` & *bold*\npan_a*b · 4m elapsed · updated 10:04 UTC",
         ),
     ],
-    ids=["working", "waiting-with-answers-here", "awaiting-handoff", "handed-on", "as-typed"],
+    ids=["working", "waiting-with-answers-here", "as-typed"],
 )
 def test_a_new_status_is_sent_as_a_reply_to_the_root_and_returns_its_id(
     event: StatusChanged, expected_text: str
@@ -184,10 +174,6 @@ def test_a_status_whose_edit_fails_is_sent_anew() -> None:
             'send "done" to try again, or remove .../pan-login by hand.',
         ),
         (
-            ThreadNotice(reason=ThreadNoticeReason.NO_STREAM_PICKED),
-            'No stream picked yet. Name one with "to <stream>".',
-        ),
-        (
             ThreadNotice(reason=ThreadNoticeReason.THREAD_NOT_TIED),
             "this thread isn't tied to a session; sessions lists them",
         ),
@@ -196,11 +182,8 @@ def test_a_status_whose_edit_fails_is_sent_anew() -> None:
             'no session matches "*api* `v2`"; to start new work send "new: <your text>"',
         ),
         (
-            SessionNotice(
-                reason=SessionNoticeReason.PROJECT_ORCHESTRATOR_ENDED, session_name="a_b*c"
-            ),
-            'The a_b*c orchestrator has ended. Name a session with "to <name>" or start '
-            'fresh with "new: <your text>".',
+            SessionNotice(reason=SessionNoticeReason.SENT_TO_PROJECT, session_name="a_b*c"),
+            "Sent to a_b*c; it will answer in its own thread.",
         ),
         (
             ScreenCaptured(text="$ make test\n2 passed"),
@@ -215,10 +198,9 @@ def test_a_status_whose_edit_fails_is_sent_anew() -> None:
         "busy",
         "kept",
         "cleanup-failed",
-        "no-stream-picked",
         "untied",
         "selector-as-typed",
-        "orchestrator-ended",
+        "sent-to-project",
         "screen",
     ],
 )

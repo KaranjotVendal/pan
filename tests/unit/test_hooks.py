@@ -10,7 +10,7 @@ import pytest
 from slack_fakes import RecordingSlack
 
 from pan.core.errors import ThreadNotFoundError
-from pan.core.models import Conversation, ProjectHandoff, ReplyMode, ThreadRecord, WorkerStatus
+from pan.core.models import Conversation, ReplyMode, ThreadRecord, WorkerStatus
 from pan.frontend.hooks.inbox_link import InboxLink, inbox_link_hook
 from pan.frontend.hooks.notification import notification_hook
 from pan.frontend.hooks.session_start import session_start_hook
@@ -845,32 +845,3 @@ _HOOK_PAYLOADS = {
         }
     ),
 }
-
-
-@pytest.mark.parametrize(
-    "hook, payload_name",
-    [(stop_hook, "stop"), (notification_hook, "notification")],
-    ids=["stop", "notification"],
-)
-def test_a_hook_leaves_a_thread_waiting_for_a_handoff_alone(
-    hook: Callable[..., None], payload_name: str
-) -> None:
-    # pan's own worker became a project's orchestrator and the thread waits for it to pick a
-    # stream: its turns and prompts are its own, so nothing reaches the thread.
-    thread_map, slack = FakeThreadMap(reply_mode=ReplyMode.SLACK), FakeSlack()
-    record = thread_map.records[_THREAD]
-    thread_map.records[_THREAD] = record.model_copy(
-        update={"handoff": ProjectHandoff(project="atlas", project_root="t3")}
-    )
-
-    hook(
-        _CONVERSATION,
-        thread_map,
-        SlackReporter(slack),
-        stdin=io.StringIO(_HOOK_PAYLOADS[payload_name]),
-    )
-
-    assert slack.posts == []
-    assert slack.markdown_posts == []
-    assert slack.status_texts() == []
-    assert thread_map.status_updates == []

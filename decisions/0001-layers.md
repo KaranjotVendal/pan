@@ -34,7 +34,7 @@ A layer may import any layer below it. `core` imports nothing from pan except `c
 | `core` | `models`, `errors`, `seams`, `events` |
 | `utils` | `logging`, `config`, `credentials`, `clock`, `text` |
 | `data` | `adapters/` (`git_worktree`, `hc`, `herdrmap`, `launchd`, `plannotator_inbox`, `terminal_host`), `inbox`, `threadmap`, `drained`, `transcript` |
-| `backend` | `spawn`, `session_control`, `sessions`, `lifecycle`, `interface`, `confirmations`, `directive`, `status_message`, `service`, `orchestrating_skill`, `gates`, `drain`, `delivery`, `project_routing`, `handoff` |
+| `backend` | `spawn`, `session_control`, `sessions`, `lifecycle`, `interface`, `confirmations`, `directive`, `status_message`, `service`, `orchestrating_skill`, `gates`, `drain`, `delivery`, `project_routing` |
 | `frontend` | `cli`, `wiring`, `gateway/` (`app`, `auth`, `slack_post`), `help`, `hooks/` (`inbox_link`, `notification`, `session_start`, `stop`), `watcher`, `slack_format`, `slack_render`, `slack_reporter` |
 
 `src/pan/__main__.py` stays at the top as a thin entry that calls `pan.frontend.cli`. The

@@ -1,6 +1,6 @@
 # 0004: Hand project tasks to the project's orchestrator, and read the project map through a seam
 
-Status: accepted (updated 2026-11-29: pan reads herdrmap and the built-in map is removed; see the update below)
+Status: accepted (updated 2026-11-29: pan reads herdrmap and the built-in map is removed; see the update below). The project routing part (the handoff) is superseded by 0006 (2026-12-05); the project map seam stands.
 
 ## Context
 
@@ -17,6 +17,10 @@ able to switch to it without touching routing or rendering.
 ## Decision
 
 ### Project routing ("option A")
+
+Superseded by [0006](0006-plain-project-send.md): pan now sends a confirmed project request
+plainly to the orchestrator and ties nothing. `pan handoff`, the awaiting-handoff tie, the
+watcher's "No stream picked yet" sweep and exit codes 37 to 39 are gone. Kept below as written.
 
 - `pan send --project <selector>` hands a task to the orchestrator of the one project the
   selector names exactly (its label in any letter case, or its orchestrator's exact address or

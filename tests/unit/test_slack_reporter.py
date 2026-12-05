@@ -250,6 +250,10 @@ _DESK_ENDED_TEXT = (
             ),
             "pan-login is not running; there is nothing to interrupt.",
         ),
+        (
+            SessionNotice(reason=SessionNoticeReason.SENT_TO_PROJECT, session_name="atlas-orch"),
+            "Sent to atlas-orch; it will answer in its own thread.",
+        ),
     ],
     ids=[
         "choice-unclear-one",
@@ -286,6 +290,7 @@ _DESK_ENDED_TEXT = (
         "interrupted",
         "not-interrupted-desk-session",
         "not-interrupted-not-running",
+        "sent-to-project",
     ],
 )
 def test_a_line_event_is_posted_as_one_message_in_the_thread(

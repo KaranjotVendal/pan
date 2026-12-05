@@ -149,25 +149,11 @@ class UnansweredQuestionError(PanError): ...
 class XSourceRefusedError(PanError): ...
 
 
-# `pan handoff` on a thread that is not waiting for a project's orchestrator to pick a stream
-# (never handed to a project, already handed on, or untied). Nothing was tied or posted.
-class NotAwaitingHandoffError(PanError): ...
-
-
-# `pan handoff --to <selector>` names no live agent session. Nothing was tied or posted.
-class HandoffTargetNotFoundError(PanError): ...
-
-
-# `pan handoff --to <selector>` names a live session outside the project the thread was handed
-# to: only that project's orchestrator and its streams may take it. Nothing was tied or posted.
-class TargetInOtherProjectError(PanError): ...
-
-
 # pan could not read its project map (herdrmap is missing, failed, timed out or printed a map
 # pan cannot read), so it sees no projects. Only the commands that need a project raise it
-# (`pan send --project`, `pan handoff`, confirming a proposed project); nothing was sent or
-# tied. Everything else treats every session as standalone. A source adapter may raise its own
-# subclass (the herdrmap adapter raises HerdrmapError).
+# (`pan send --project`, confirming a proposed project); nothing was sent. Everything else
+# treats every session as standalone. A source adapter may raise its own subclass (the
+# herdrmap adapter raises HerdrmapError).
 class ProjectMapUnavailableError(PanError): ...
 
 

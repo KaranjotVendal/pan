@@ -310,16 +310,6 @@ def test_a_gate_passes_a_telegram_item_named_from_its_own_chat(
     assert terminal_host.sent == [("t12", "hi")]
 
 
-def test_handoff_in_a_telegram_chat_has_no_thread_link(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config = _use_config(monkeypatch, tmp_path)
-    _use_telegram(monkeypatch)
-    monkeypatch.setattr(wiring, "build_slack_adapter", _refuse_to_build)
-
-    assert cli.thread_link(wiring.Wiring(config), _TELEGRAM) is None
-
-
 def test_telegram_whoami_prints_the_sender_ids_it_saw(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

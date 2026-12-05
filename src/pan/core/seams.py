@@ -220,17 +220,6 @@ class ThreadMap(Protocol):
         session_name: str | None = None,
     ) -> None: ...
 
-    # Mark the thread's no-stream-picked notice as posted (or, with `nudged` False, clear the
-    # mark after a failed post), only while its record is tied and still waiting for its
-    # project's orchestrator (see ProjectHandoff); True when it changed.
-    def mark_handoff_nudged(
-        self, conversation: Conversation, *, session_name: str, nudged: bool = True
-    ) -> bool: ...
-
-    # Untie a thread waiting for a project's orchestrator that has ended and drop its handoff,
-    # only while it is still tied and waiting; True when it was.
-    def end_handoff_wait(self, conversation: Conversation, *, session_name: str) -> bool: ...
-
     def record_session(
         self,
         conversation: Conversation,
