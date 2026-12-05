@@ -70,6 +70,7 @@ def test_omitted_optional_sections_fall_back_to_defaults(tmp_path: Path) -> None
     assert config.orchestrator.terminal == "pan-desk"
     assert config.orchestrator.parent is None
     assert config.orchestrator.app_space is None
+    assert config.orchestrator.default_repo is None
     assert config.orchestrator.command == ["claude"]
     assert config.users == {}
 
@@ -87,6 +88,7 @@ def test_tilde_paths_expand_to_absolute(tmp_path: Path) -> None:
     data["paths"]["inbox"] = "~/.pan/inbox"
     data["orchestrator"]["worktree_base"] = "~/dev/pan-worktrees"
     data["orchestrator"]["cwd"] = "~/dev/pan"
+    data["orchestrator"]["default_repo"] = "~/dev/project"
 
     config = load_config(_write_config(tmp_path, data))
 
@@ -95,6 +97,7 @@ def test_tilde_paths_expand_to_absolute(tmp_path: Path) -> None:
     assert config.paths.inbox == Path.home() / ".pan" / "inbox"
     assert config.orchestrator.worktree_base == Path.home() / "dev" / "pan-worktrees"
     assert config.orchestrator.cwd == Path.home() / "dev" / "pan"
+    assert config.orchestrator.default_repo == Path.home() / "dev" / "project"
 
 
 def test_herdr_era_pane_id_names_its_replacement(tmp_path: Path) -> None:

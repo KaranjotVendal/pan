@@ -100,7 +100,7 @@ it there plainly (see Send to a project).
 
     pan spawn --thread <thread> --channel <channel> --task '<brief>' --requester <requester> --request-text '<item.raw_text>' [--repo <path>] [--stream <name>] [--reply-in-slack] [--thread-reply]
 
-You pick the repo and write a clear brief from `text`. Pass `--stream <name>` only when the person
+You pick the repo (without `--repo` the session starts in the configured default repo) and write a clear brief from `text`. Pass `--stream <name>` only when the person
 gave the session a name ("--stream login", "call it login"). Pass `--thread-reply` when
 `item.is_thread_reply` is true and `item.source` is `slack`: the brief then tells the session to
 read the whole Slack thread first with its own read-thread tool, so it has the earlier messages; never read or summarize the
